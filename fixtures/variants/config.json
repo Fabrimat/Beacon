@@ -1,0 +1,80 @@
+{
+  "type": "minecraftBedrock",
+  "name": "beacon-variants",
+  "authors": [
+    "Beacon"
+  ],
+  "targetVersion": "1.26.50",
+  "namespace": "variants",
+  "packs": {
+    "behaviorPack": "./packs/BP",
+    "resourcePack": "./packs/RP",
+    "worldTemplate": "./packs/WT"
+  },
+  "worlds": [
+    "./worlds/*"
+  ],
+  "beacon": {
+    "sources": [
+      "./src"
+    ],
+    "packMeta": {
+      "name": "Beacon Variants",
+      "description": "Package variants example project",
+      "icon": "./pack_icon.png"
+    },
+    "variants": {
+      "lite": {
+        "worldName": "Beacon Variants (Lite)",
+        "define": {
+          "MUSIC": false
+        },
+        "exclude": [
+          "RP/sounds/game/music/**",
+          "BP/functions/game/music/**"
+        ],
+        "forbid": [
+          "RP/sounds/game/music/**",
+          "BP/functions/game/music/**"
+        ]
+      }
+    },
+    "targets": {
+      "addon": {
+        "edition": "bedrock",
+        "artifact": "mcaddon",
+        "define": {
+          "MUSIC": true
+        },
+        "variants": [
+          "lite"
+        ]
+      },
+      "world": {
+        "edition": "bedrock",
+        "artifact": "mcworld",
+        "world": "worlds/main",
+        "define": {
+          "MUSIC": true
+        },
+        "variants": [
+          "lite"
+        ]
+      },
+      "template": {
+        "edition": "bedrock",
+        "artifact": "mctemplate",
+        "world": "worlds/main",
+        "define": {
+          "MUSIC": true
+        },
+        "variants": [
+          "lite"
+        ]
+      }
+    },
+    "scriptModules": {
+      "@minecraft/server": "2.10.0"
+    }
+  }
+}

@@ -3,7 +3,7 @@
 //! target's generated packs under `behavior_packs/` and `resource_packs/`. A template adds
 //! `manifest.json` and `texts/`. Reads the world through the VFS only.
 
-use super::{ArtifactCx, contained, escape, fail, has_errors, link_ok, pack_name, safe_name};
+use super::{ArtifactCx, contained, escape, fail, has_errors, link_ok, pack_name};
 use crate::build::{Attempt, trim_rel};
 use crate::config::{Artifact, CONFIG_FILE};
 use crate::diag::{Code, Diagnostic};
@@ -228,7 +228,15 @@ pub(crate) fn assemble(
         // bumps it too (4.2.1)
         let hash = release::content_hash(out.iter().map(|(p, b)| (p.as_str(), b)), cx.vfs);
         let key = format!("world:{world_dir}");
-        let v = release::resolve(&mut a.rel, cx.lock, &mut a.diags, &key, plan.edition, hash)?;
+        let v = release::resolve(
+            &mut a.rel,
+            cx.lock,
+            &mut a.diags,
+            &key,
+            plan.edition,
+            hash,
+            plan.variant.as_ref(),
+        )?;
         if let Some((_, b)) = out.iter_mut().find(|(p, _)| p.as_str() == "manifest.json") {
             release::stamp(b, v);
         }
@@ -236,10 +244,9 @@ pub(crate) fn assemble(
     Some(out)
 }
 
-/// Writes `entries` as `dist/<name>-<target>.<ext>` (or `--out`) through the containment and
+/// Writes `entries` as `dist/<name>-<target>[<variant suffix>].<ext>` (or `--out`) through the containment and
 /// link checks.
 pub(crate) fn publish(cx: &ArtifactCx, a: &mut Attempt, ext: &str, entries: &[(RelPath, Body)]) {
-    let plan = cx.plan;
     let entries: Vec<(RelPath, &Body)> = entries.iter().map(|(p, b)| (p.clone(), b)).collect();
 
     let dir = cx
@@ -252,7 +259,7 @@ pub(crate) fn publish(cx: &ArtifactCx, a: &mut Attempt, ext: &str, entries: &[(R
         a.diags.push(fail(format!("{}: {e}", dir.display())));
         return;
     }
-    let path = dir.join(format!("{}-{}.{ext}", cx.name, safe_name(&plan.target)));
+    let path = dir.join(format!("{}.{ext}", cx.stem()));
     if !contained(&dir, &path) {
         a.diags.push(escape(&dir, &path));
         return;

@@ -89,6 +89,48 @@ pub struct BeaconConfig {
     /// Emit `RP/textures/textures_list.json` from the RP's textures (phase 3, A2).
     #[serde(default)]
     pub textures_list: bool,
+    /// Package variants (BACKLOG B11): named content and identity transforms a target can
+    /// also build (`targets.<t>.variants`).
+    #[serde(default)]
+    pub variants: BTreeMap<String, VariantDef>,
+}
+
+/// `beacon.variants.<name>`: what a variant build changes against its target.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VariantDef {
+    /// Appended to the artifact file stem (`<project>-<target><suffix>.<ext>`); default
+    /// `-<name>`. `[A-Za-z0-9._-]` only.
+    #[serde(default)]
+    pub suffix: Option<String>,
+    /// World `LevelName` and `levelname.txt`; wins over the target's `worldName`.
+    #[serde(default)]
+    pub world_name: Option<String>,
+    /// Merged over the target's `define` (the variant's value wins).
+    #[serde(default)]
+    pub define: BTreeMap<String, Value>,
+    /// Destination globs (`RP/sounds/music/**`, or `<output>/RP/...`) dropped from generated
+    /// outputs before manifests and derived registries.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// Destination globs that must not ship (`VariantForbidden`), checked on the final packs.
+    #[serde(default)]
+    pub forbid: Vec<String>,
+    /// Seed of the derived UUIDs; default: the variant name. Keep it when renaming a variant.
+    #[serde(default)]
+    pub uuid_seed: Option<String>,
+}
+
+impl VariantDef {
+    /// File-name suffix of `name`'s artifacts.
+    pub fn suffix_of(&self, name: &str) -> String {
+        self.suffix.clone().unwrap_or_else(|| format!("-{name}"))
+    }
+
+    /// Seed of `name`'s derived UUIDs.
+    pub fn seed_of<'a>(&'a self, name: &'a str) -> &'a str {
+        self.uuid_seed.as_deref().unwrap_or(name)
+    }
 }
 
 /// `beacon.autoNames`: which content kinds get a derived display name in `language`.
@@ -267,6 +309,9 @@ pub struct TargetDef {
     pub level_dat: BTreeMap<String, Value>,
     #[serde(default)]
     pub template: TemplateOptions,
+    /// Variants (`beacon.variants`) built next to this target's base artifact.
+    #[serde(default)]
+    pub variants: Vec<String>,
 }
 
 /// `targets.<t>.world`: a folder, `false` (no world), or absent (`dev`: a managed world).

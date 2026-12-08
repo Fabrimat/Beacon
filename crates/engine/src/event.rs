@@ -45,4 +45,7 @@ pub struct PackVersion {
     pub bumped: bool,
     /// Content hash (4.2.1), hex.
     pub hash: String,
+    /// The package variant (BACKLOG B11) this pack belongs to; absent for the base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
 }

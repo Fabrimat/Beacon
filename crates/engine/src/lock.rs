@@ -30,6 +30,18 @@ pub struct Lockfile {
     /// `beacon plugin update`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugins: BTreeMap<String, crate::plugin::PluginLock>,
+    /// Release records of package variants (BACKLOG B11), keyed by the variant's UUID seed
+    /// (its name unless `uuidSeed`). Variant UUIDs are derived, never stored.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variants: BTreeMap<String, VariantLock>,
+}
+
+/// Releases of one variant: release key (`<output>/BP`, `world:<dir>`, ...) -> edition ->
+/// last release.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VariantLock {
+    #[serde(default)]
+    pub releases: BTreeMap<String, BTreeMap<Edition, Release>>,
 }
 
 impl Default for Lockfile {
@@ -41,6 +53,7 @@ impl Default for Lockfile {
             worlds: BTreeMap::new(),
             skins: BTreeMap::new(),
             plugins: BTreeMap::new(),
+            variants: BTreeMap::new(),
         }
     }
 }
@@ -422,6 +435,75 @@ impl Lockfile {
     }
 }
 
+impl Lockfile {
+    /// Calls `f` with the release key of every pack entry (one call per edition entry).
+    fn each_pack(&mut self, mut f: impl FnMut(String, &mut PackLock)) {
+        for (id, o) in &mut self.outputs {
+            for e in o.shared.iter_mut().chain(o.editions.values_mut()) {
+                f(format!("{id}/BP"), &mut e.bp);
+                f(format!("{id}/RP"), &mut e.rp);
+            }
+        }
+        for (prefix, map) in [("world:", &mut self.worlds), ("skins:", &mut self.skins)] {
+            for (dir, m) in map.iter_mut() {
+                for p in m.editions.values_mut() {
+                    f(format!("{prefix}{dir}"), p);
+                }
+            }
+        }
+    }
+
+    /// The lock as a variant build sees it (BACKLOG B11): every UUID derived from `seed`
+    /// ([`variant_uuid`]) and every pack's releases replaced by the variant's own records
+    /// (kept per edition in `releases`). Writing it back: [`Lockfile::store_variant`].
+    pub fn variant_view(&self, seed: &str) -> Lockfile {
+        let mut v = self.clone();
+        let recs = v.variants.remove(seed).unwrap_or_default();
+        v.variants.clear();
+        for o in v.outputs.values_mut() {
+            o.script_module = variant_uuid(seed, &o.script_module);
+        }
+        v.each_pack(|key, p| {
+            p.header = variant_uuid(seed, &p.header);
+            p.module = variant_uuid(seed, &p.module);
+            p.release = None;
+            p.releases = recs.releases.get(&key).cloned().unwrap_or_default();
+        });
+        v
+    }
+
+    /// Records the releases of a [`Lockfile::variant_view`] under `seed`. A variant that has
+    /// never been released adds nothing.
+    pub fn store_variant(&mut self, seed: &str, view: &Lockfile) {
+        let mut view = view.clone();
+        let mut recs = VariantLock::default();
+        view.each_pack(|key, p| {
+            if !p.releases.is_empty() {
+                recs.releases
+                    .entry(key)
+                    .or_default()
+                    .extend(std::mem::take(&mut p.releases));
+            }
+        });
+        if !recs.releases.is_empty() {
+            self.variants.insert(seed.to_owned(), recs);
+        }
+    }
+}
+
+/// Variant UUID (BACKLOG B11): deterministic from the variant's seed and the release UUID
+/// (blake3-derived, formatted as a v4-shaped UUID, like [`dev_uuid`]).
+pub fn variant_uuid(seed: &str, release: &str) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"beacon-variant\0");
+    h.update(seed.as_bytes());
+    h.update(&[0]);
+    h.update(release.as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&h.finalize().as_bytes()[..16]);
+    fmt_uuid(b)
+}
+
 /// Dev UUID (4.2): deterministic from the release UUID and the worktree root path, never
 /// committed (blake3-derived, formatted as a v4-shaped UUID).
 pub fn dev_uuid(release: &str, worktree_root: &Path) -> String {
@@ -462,5 +544,90 @@ mod tests {
         assert!(!l.outputs.contains_key("a"));
         assert!(l.rename_output("a", "x").is_err());
         assert!(l.rename_output("b", "c").is_err());
+    }
+
+    #[test]
+    fn variant_view_derives_every_uuid_and_keeps_its_own_releases() {
+        let mut l = Lockfile::default();
+        let mut o = OutputLock {
+            script_module: uuid4(),
+            ..Default::default()
+        };
+        o.editions.insert(Edition::Bedrock, new_edition());
+        o.editions.get_mut(&Edition::Bedrock).unwrap().bp.release = Some(Release {
+            version: [1, 4, 0],
+            hash: "h".into(),
+        });
+        l.outputs.insert("game".into(), o);
+        l.worlds
+            .entry("worlds/main".into())
+            .or_default()
+            .editions
+            .insert(Edition::Bedrock, new_pack());
+        let v = l.variant_view("lite");
+        let (b, d) = (&l.outputs["game"], &v.outputs["game"]);
+        let (be, de) = (
+            &b.editions[&Edition::Bedrock],
+            &d.editions[&Edition::Bedrock],
+        );
+        for (x, y) in [
+            (&b.script_module, &d.script_module),
+            (&be.bp.header, &de.bp.header),
+            (&be.bp.module, &de.bp.module),
+            (&be.rp.header, &de.rp.header),
+            (
+                &l.worlds["worlds/main"].editions[&Edition::Bedrock].header,
+                &v.worlds["worlds/main"].editions[&Edition::Bedrock].header,
+            ),
+        ] {
+            assert_ne!(x, y);
+            assert_eq!(y, &variant_uuid("lite", x));
+            assert_eq!(y.len(), 36);
+        }
+        assert_ne!(
+            variant_uuid("a", &be.bp.header),
+            variant_uuid("b", &be.bp.header)
+        );
+        // the base release is not the variant's
+        assert_eq!(de.bp.release_of(Edition::Bedrock), None);
+        assert_eq!(
+            v.version_of("game", Pack::Behavior, Edition::Bedrock),
+            [1, 0, 0]
+        );
+
+        // a release recorded in the view comes back through store_variant
+        let mut v = v;
+        v.entry_mut("game/RP", Edition::Bedrock)
+            .unwrap()
+            .releases
+            .insert(
+                Edition::Bedrock,
+                Release {
+                    version: [1, 0, 1],
+                    hash: "x".into(),
+                },
+            );
+        let before = l.clone();
+        l.store_variant("lite", &l.variant_view("lite"));
+        assert_eq!(l, before, "an unreleased variant adds nothing");
+        l.store_variant("lite", &v);
+        assert_eq!(
+            l.variants["lite"].releases["game/RP"][&Edition::Bedrock].version,
+            [1, 0, 1]
+        );
+        let again = l.variant_view("lite");
+        assert_eq!(
+            again.version_of("game", Pack::Resource, Edition::Bedrock),
+            [1, 0, 1]
+        );
+        assert_eq!(
+            again.version_of("game", Pack::Behavior, Edition::Bedrock),
+            [1, 0, 0]
+        );
+        // the base is untouched
+        assert_eq!(
+            l.version_of("game", Pack::Behavior, Edition::Bedrock),
+            [1, 4, 0]
+        );
     }
 }

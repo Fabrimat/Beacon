@@ -1,0 +1,17 @@
+{
+  "format_version": "1.21.60",
+  "minecraft:item": {
+    "description": {
+      "identifier": "variants:gem",
+      "menu_category": {
+        "category": "items"
+      }
+    },
+    "components": {
+      "minecraft:icon": "variants_gem",
+      "minecraft:display_name": {
+        "value": "item.variants:gem.name"
+      }
+    }
+  }
+}

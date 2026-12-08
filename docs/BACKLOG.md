@@ -144,8 +144,9 @@ always built:
       "suffix": "-lite",                       // file-name suffix (default "-<name>")
       "worldName": "My Map (Lite)",            // LevelName + levelname.txt (wins over the target's)
       "define": { "MUSIC": false },            // merged over the target's `define`
-      "exclude": ["RP/sounds/music/**"],       // pack-relative globs, dropped before manifests
-      "forbid":  ["RP/sounds/music/**", "BP/functions/music/**"]  // must not ship (error)
+      "exclude": ["RP/sounds/**/music/**", "BP/functions/**/music/**"], // dropped before manifests
+      "forbid":  ["RP/sounds/**/music/**"],    // must not ship (error), checked on the final packs
+      "uuidSeed": "lite"                       // seed of the derived UUIDs (default: the name)
     }
   },
   "targets": {
@@ -171,13 +172,13 @@ Pipeline (5.1): plans are expanded per (target x variant). For a variant plan:
   as `if (false) { ... }` (its imports are tree-shaken, its literals are not) unless the bundle
   is built with `--minify-syntax`, which removes it and keeps names readable (later slice).
 - **Identity.** Every UUID of a variant (pack headers, modules, script module, world template,
-  skin pack) is derived: `blake3("beacon-variant\0" + name + "\0" + release uuid)`, formatted
+  skin pack) is derived: `blake3("beacon-variant\0" + seed + "\0" + release uuid)`, formatted
   as a v4-shaped UUID, the same scheme as dev UUIDs (4.2). Derivation is applied to a view of
   the lockfile, so every reference (BP -> RP dependency, world pack lists, template header)
   is rewritten by construction. Clients that cached one variant's packs never use them for the
   other. Static outputs keep their own UUIDs.
 - **Versions.** A variant pack is a pack of its own: `beacon.lock.json` keeps its release
-  records under `variants.<name>` (absent when a project has no variants, so existing lockfiles
+  records under `variants.<seed>` (absent when a project has no variants, so existing lockfiles
   are unchanged), and `beacon pack` decides its version from its own content hash (4.2.1).
 - **Validation.** `forbid` globs are checked on the final pack content (after merge, derived
   registries and legacy filters); a match is `VariantForbidden` (error) and nothing ships.
@@ -195,8 +196,8 @@ Later slices (in order of evidence):
 - `--minify-syntax` for variant (or all release) bundles, decided together with its effect on
   content hashes of existing projects.
 - `forbid` on content, not only paths: ids, lang keys and text patterns that must not appear.
-- Pack display name per variant (`packMeta` overrides). Renaming a variant changes its derived
-  UUIDs: an optional `uuidSeed` (defaults to the name) keeps them when a variant is renamed.
+- Pack display name per variant (`packMeta` overrides).
+- Variants on `dev` targets (per-variant dev folders and dev worlds).
 
 ## B12. Static checks for errors that only show in the content log (needed)
 

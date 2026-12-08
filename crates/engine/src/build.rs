@@ -145,9 +145,71 @@ pub(crate) struct Plan {
     /// The target's `targetVersion`, else the project's.
     pub target_version: String,
     pub define: BTreeMap<String, Value>,
-    /// The target's definition; `None` for the packs build.
+    /// The target's definition; `None` for the packs build. A variant plan carries the
+    /// variant's `worldName` here.
     #[allow(dead_code)] // read by the phase-2 writers (world, skin, store)
     pub def: Option<TargetDef>,
+    /// The package variant this plan builds (BACKLOG B11); `None` = the target itself.
+    pub variant: Option<PlanVariant>,
+}
+
+/// A variant of a target, resolved for one plan (BACKLOG B11).
+pub(crate) struct PlanVariant {
+    pub name: String,
+    /// Seed of the derived UUIDs and key of the release records.
+    pub seed: String,
+    /// Appended to the artifact file stem.
+    pub suffix: String,
+    exclude: globset::GlobSet,
+    forbid: globset::GlobSet,
+}
+
+impl PlanVariant {
+    /// Whether `set` matches an item's destination, as `BP/<path>` or `<output>/BP/<path>`.
+    fn hit(set: &globset::GlobSet, i: &ContentItem) -> bool {
+        let p = format!(
+            "{}/{}",
+            artifact::pack_name(i.dest.pack),
+            i.dest.path.as_str()
+        );
+        set.is_match(&p) || set.is_match(format!("{}/{p}", i.dest.output))
+    }
+
+    pub fn excludes(&self, i: &ContentItem) -> bool {
+        Self::hit(&self.exclude, i)
+    }
+
+    pub fn forbids(&self, i: &ContentItem) -> bool {
+        Self::hit(&self.forbid, i)
+    }
+}
+
+/// `[A-Za-z0-9_-]+` (variant names), with `.` too (file-name suffixes).
+fn plain(s: &str, dot: bool) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || dot && c == '.')
+}
+
+fn globs(
+    list: &[String],
+    what: &str,
+    bad: &dyn Fn(String) -> Diagnostic,
+    diags: &mut Vec<Diagnostic>,
+) -> globset::GlobSet {
+    let mut b = globset::GlobSetBuilder::new();
+    for g in list {
+        match globset::GlobBuilder::new(g.trim_start_matches("./"))
+            .literal_separator(true)
+            .build()
+        {
+            Ok(g) => {
+                b.add(g);
+            }
+            Err(e) => diags.push(bad(format!("bad {what} glob {g:?}: {e}"))),
+        }
+    }
+    b.build().unwrap_or_else(|_| globset::GlobSet::empty())
 }
 
 impl Plan {
@@ -280,10 +342,54 @@ fn plans(
             target_version,
             define: BTreeMap::new(),
             def: None,
+            variant: None,
         };
         return (vec![plan], diags);
     }
     let mut out = Vec::new();
+    let mut variants = Vec::new();
+    for (name, v) in &cfg.beacon.variants {
+        let bad = |msg: String| {
+            Diagnostic::new(Code::ConfigField, format!("variant {name:?}: {msg}")).at(
+                RelPath::parse(CONFIG_FILE).expect("const"),
+                None,
+                None,
+            )
+        };
+        if !plain(name, false) {
+            diags.push(bad("name must be [A-Za-z0-9_-]".into()));
+        }
+        if !plain(&v.suffix_of(name), true) {
+            diags.push(bad("suffix must be non-empty [A-Za-z0-9._-]".into()));
+        }
+        if !plain(v.seed_of(name), true) {
+            diags.push(bad("uuidSeed must be non-empty [A-Za-z0-9._-]".into()));
+        }
+    }
+    // artifact file stems (`<target><suffix>`) of every target and variant must differ
+    let mut stems: BTreeMap<String, String> = BTreeMap::new();
+    for (name, t) in targets {
+        let mut claim = |stem: String, who: String| {
+            if let Some(prev) = stems.insert(stem.clone(), who.clone()) {
+                diags.push(
+                    Diagnostic::new(
+                        Code::ConfigField,
+                        format!("{who} and {prev} write the same artifact name {stem:?}; change a variant `suffix`"),
+                    )
+                    .at(RelPath::parse(CONFIG_FILE).expect("const"), None, None),
+                );
+            }
+        };
+        claim(artifact::safe_name(name), format!("target {name:?}"));
+        for v in &t.variants {
+            if let Some(d) = cfg.beacon.variants.get(v) {
+                claim(
+                    format!("{}{}", artifact::safe_name(name), d.suffix_of(v)),
+                    format!("target {name:?} variant {v:?}"),
+                );
+            }
+        }
+    }
     for name in names {
         let t = &targets[name];
         let bad = |msg: String| {
@@ -313,8 +419,52 @@ fn plans(
                 .unwrap_or_else(|| cfg.target_version.clone()),
             define: t.define.clone(),
             def: Some(t.clone()),
+            variant: None,
         });
+        for vname in &t.variants {
+            let Some(v) = cfg.beacon.variants.get(vname) else {
+                diags.push(bad(format!(
+                    "unknown variant {vname:?} (not in beacon.variants)"
+                )));
+                continue;
+            };
+            if matches!(t.artifact, Artifact::Dev | Artifact::SkinPack) {
+                diags.push(bad(format!(
+                    "variants are not supported on {} targets",
+                    t.artifact.name()
+                )));
+                continue;
+            }
+            let vbad = |msg: String| bad(format!("variant {vname:?}: {msg}"));
+            let exclude = globs(&v.exclude, "exclude", &vbad, &mut diags);
+            let forbid = globs(&v.forbid, "forbid", &vbad, &mut diags);
+            let mut def = t.clone();
+            if v.world_name.is_some() {
+                def.world_name = v.world_name.clone();
+            }
+            let mut define = t.define.clone();
+            define.extend(v.define.clone());
+            let base = out.last().expect("base plan pushed above");
+            variants.push(Plan {
+                target: name.clone(),
+                artifact: Some(t.artifact),
+                edition: t.edition,
+                outputs: base.outputs.clone(),
+                target_version: base.target_version.clone(),
+                define,
+                def: Some(def),
+                variant: Some(PlanVariant {
+                    name: vname.clone(),
+                    seed: v.seed_of(vname).to_owned(),
+                    suffix: v.suffix_of(vname),
+                    exclude,
+                    forbid,
+                }),
+            });
+        }
     }
+    // variants after every base plan
+    out.extend(variants);
     (out, diags)
 }
 
@@ -795,6 +945,12 @@ impl Session {
         // (plan, target, output, entry path, bundle, map) of dev builds: the debug mirror
         let mut mirrors = Vec::new();
         for (n, plan) in plans.iter().enumerate() {
+            // a variant plan sees the lock with its derived UUIDs and its own releases
+            let view = plan
+                .variant
+                .as_ref()
+                .and_then(|v| lock.as_ref().map(|l| l.variant_view(&v.seed)));
+            let plan_lock = view.as_ref().or(lock.as_ref());
             let mut items: Vec<ContentItem> = routed
                 .items
                 .iter()
@@ -874,8 +1030,13 @@ impl Session {
                 }
                 scripted.insert(o.clone());
             }
+            // variant excludes: before manifests and derived registries, so nothing refers to
+            // a dropped file; static packs are prebuilt and kept as-is
+            if let Some(v) = &plan.variant {
+                items.retain(|i| is_static(&i.dest.output) || !v.excludes(i));
+            }
             let mut gens = Vec::new();
-            if let Some(lock) = &lock {
+            if let Some(lock) = plan_lock {
                 for o in plan.outputs.iter().filter(|o| !is_static(o)) {
                     let has = |p: Pack| {
                         items
@@ -926,7 +1087,7 @@ impl Session {
             }
             // release builds decide versions; archive builds only report a stale release
             let archive = plan.artifact.is_some_and(|x| x != Artifact::Dev);
-            if let Some(lock) = &lock
+            if let Some(lock) = plan_lock
                 && (archive || (a.rel.is_some() && plan.artifact != Some(Artifact::Dev)))
             {
                 release::settle_packs(
@@ -947,7 +1108,7 @@ impl Session {
                 .collect();
             let refs = packlist::refs(
                 &cfg,
-                lock.as_ref(),
+                plan_lock,
                 &vfs,
                 &plan.outputs,
                 plan.edition,
@@ -955,7 +1116,28 @@ impl Session {
                 &|o, p| present.contains(&(o, p)),
             );
             let dups = packlist::duplicates(&refs);
-            blocked.push(!dups.is_empty() || lf_failed);
+            // variant `forbid`: checked on what would ship, static packs included
+            let mut forbidden = false;
+            if let Some(v) = &plan.variant {
+                for i in merged.iter().filter(|i| v.forbids(i)) {
+                    forbidden = true;
+                    a.diags.push(
+                        Diagnostic::new(
+                            Code::VariantForbidden,
+                            format!(
+                                "target {:?} variant {:?} ships {}/{}/{}, which its `forbid` list excludes",
+                                plan.target,
+                                v.name,
+                                i.dest.output,
+                                artifact::pack_name(i.dest.pack),
+                                i.dest.path.as_str()
+                            ),
+                        )
+                        .at(RelPath::parse(CONFIG_FILE).expect("const"), None, None),
+                    );
+                }
+            }
+            blocked.push(!dups.is_empty() || lf_failed || forbidden);
             a.diags.extend(
                 dups.into_iter()
                     .map(|d| d.at(RelPath::parse(CONFIG_FILE).expect("const"), None, None)),
@@ -981,7 +1163,11 @@ impl Session {
                         &self.root, target, output, entry, code, map,
                     ));
                 }
-                let work = a.rel.as_ref().map(|s| s.work.clone());
+                let work = match (a.rel.as_mut(), plan.variant.as_ref()) {
+                    (Some(s), v) => Some(s.lock_for(v).clone()),
+                    (None, Some(v)) => Some(lock.variant_view(&v.seed)),
+                    (None, None) => None,
+                };
                 let cx = ArtifactCx::new(
                     &self.root,
                     plan,
@@ -997,10 +1183,11 @@ impl Session {
                 artifact::write(&cx, &mut a);
             }
             // the lock changes only after every artifact succeeded
-            if let Some(st) = a.rel.take()
+            if let Some(mut st) = a.rel.take()
                 && !skip
                 && !artifact::has_errors(&a.diags)
             {
+                st.fold();
                 a.packs = st.packs;
                 if st.work != *lock
                     && let Err(e) = st.work.save(&self.root)
