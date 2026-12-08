@@ -123,6 +123,152 @@ Design notes:
   the expansion.
 - Scope: `.mcfunction` and `.lang` first; other text formats on demand.
 
+## B11. Package variants (needed)
+
+**Status: slice 1 built (ARCHITECTURE 14.7): variant config, path excludes, `define`, world
+name, derived UUIDs with their own release records, file names, `forbid` checks. Open: see
+"Later slices" below.** Needed, not speculative: an Education map project had to ship a
+second world without one optional feature (its audio, sound definitions, script code and
+settings UI) next to the normal world, attached to every release. Without first-class support
+it took nested build profiles, custom filters to strip files and registry entries after the
+fact, a custom packer for the second archive, hand-derived UUIDs and a custom validator.
+
+A **variant** is a named transform of a target's content and identity. Targets stay what they
+are (artifact x edition, 4.4); a target lists the variants it also builds, and the base is
+always built:
+
+```jsonc
+"beacon": {
+  "variants": {
+    "lite": {
+      "suffix": "-lite",                       // file-name suffix (default "-<name>")
+      "worldName": "My Map (Lite)",            // LevelName + levelname.txt (wins over the target's)
+      "define": { "MUSIC": false },            // merged over the target's `define`
+      "exclude": ["RP/sounds/music/**"],       // pack-relative globs, dropped before manifests
+      "forbid":  ["RP/sounds/music/**", "BP/functions/music/**"]  // must not ship (error)
+    }
+  },
+  "targets": {
+    "world": { "edition": "bedrock", "artifact": "mcworld", "world": "worlds/main",
+               "variants": ["lite"] }
+  }
+}
+```
+
+`beacon build --target world` (or `--all`) writes `dist/<project>-world.mcworld` and
+`dist/<project>-world-lite.mcworld`: one command, predictable names for a CI upload step.
+The config lives in `config.json`, which the project owns; nothing goes into build scripts or
+CI files that a shared project template may overwrite.
+
+Pipeline (5.1): plans are expanded per (target x variant). For a variant plan:
+
+- **Content.** `exclude` drops items by destination (`BP/...`, `RP/...`, or
+  `<output>/BP/...` to name one output) right after a plan's items are assembled (routed files,
+  generator output, script bundle), before manifests and derived registries, so nothing
+  references what was dropped. Static outputs are prebuilt and never filtered.
+- **Code.** `define` reaches generators (`ctx.define`) and esbuild (`beacon.define.X`)
+  exactly like a target's. Measured with esbuild 0.28.2: a `define`d `false` branch is kept
+  as `if (false) { ... }` (its imports are tree-shaken, its literals are not) unless the bundle
+  is built with `--minify-syntax`, which removes it and keeps names readable (later slice).
+- **Identity.** Every UUID of a variant (pack headers, modules, script module, world template,
+  skin pack) is derived: `blake3("beacon-variant\0" + name + "\0" + release uuid)`, formatted
+  as a v4-shaped UUID, the same scheme as dev UUIDs (4.2). Derivation is applied to a view of
+  the lockfile, so every reference (BP -> RP dependency, world pack lists, template header)
+  is rewritten by construction. Clients that cached one variant's packs never use them for the
+  other. Static outputs keep their own UUIDs.
+- **Versions.** A variant pack is a pack of its own: `beacon.lock.json` keeps its release
+  records under `variants.<name>` (absent when a project has no variants, so existing lockfiles
+  are unchanged), and `beacon pack` decides its version from its own content hash (4.2.1).
+- **Validation.** `forbid` globs are checked on the final pack content (after merge, derived
+  registries and legacy filters); a match is `VariantForbidden` (error) and nothing ships.
+- **Not on dev and skin pack targets** (slice 1): dev folders and the managed dev world are
+  named per target, and a skin pack has no content to vary. `ConfigField` error.
+
+Later slices (in order of evidence):
+
+- Asset groups: drop `sound_definitions.json` entries whose sounds were excluded, `.lang` keys
+  by prefix, and registry entries pointing into excluded paths (today `exclude` is path-level;
+  a hand-written registry file keeps its entries).
+- Source-level selection: `module.json` `variants: [...]` / `exceptVariants` so a module (an
+  alternative dialogue set, a settings screen) exists only in some variants. Changes routed
+  script entries, so the bundle key gains the variant.
+- `--minify-syntax` for variant (or all release) bundles, decided together with its effect on
+  content hashes of existing projects.
+- `forbid` on content, not only paths: ids, lang keys and text patterns that must not appear.
+- Pack display name per variant (`packMeta` overrides). Renaming a variant changes its derived
+  UUIDs: an optional `uuidSeed` (defaults to the name) keeps them when a variant is renamed.
+
+## B12. Static checks for errors that only show in the content log (needed)
+
+Lessons from recent Bedrock and Education map work: each of these reached a release and was
+found only in the in-game content log. The game cannot run on a build server, so static checks
+are the only safety net there. Each item is a `beacon check` rule with its own code; all are
+version-aware through the target's `targetVersion` and schema set (5.8).
+
+- **Component field types** by `format_version`: an enum-string field given a boolean, an
+  entity property whose default does not match its declared type. Needs typed component
+  schemas, not only shape schemas.
+- **Early-execution APIs**: top-level script code (module scope, before `world` is ready)
+  calling APIs that throw in early execution, e.g. native constructors such as
+  `MolangVariableMap`. Needs an "allowed in early execution" flag in the API index (8.4).
+- **Events**: `triggerEvent` / `minecraft:trigger` / script event names that the target
+  entity does not define (symbol table, 5.7).
+- **Materials**: an entity material reference written as `name:parent` (inheritance syntax
+  belongs only in `.material` files), or a material defined neither in the project nor in
+  vanilla. Ships a per-version vanilla materials list, like the API index.
+- **Particles**: `facing_camera_mode` values that leave a quad free to roll when the
+  emitter's intent is a fixed plane (note-level hint with the alternatives).
+- **Coplanar quads**: geometry cubes or particle planes lying exactly on block faces
+  (integer coordinates) z-fight; a lint with a suggested epsilon offset.
+- **Performance hints**: entities without `minecraft:conditional_bandwidth_optimization`;
+  particle quads per tick estimated from emitter rates and lifetimes.
+- **Project text rules** (opt-in, per project in `config.json`): no chat output
+  (`tellraw`, `sendMessage`) when a project forbids it; actionbar length limits; no bold
+  formatting code in dialogue text (bold widens lines, which then overflow without
+  wrapping); `.lang` key parity across locales.
+- **Script module versions**: manifest dependency versions vs the installed typings vs
+  `min_engine_version`, and every used API present in the declared module version (extends
+  the phase-4 API checks to the manifest side).
+
+## B13. Release asset set (needed)
+
+- **Release-ready output folder**: `beacon pack` already writes every target; add a
+  `dist/release.json` (file name, target, variant, edition, pack UUIDs and versions,
+  sha256) so any CI, or a person, uploads the same set. Motivation: draft releases on the
+  hosting side do not trigger release workflows, so assets were attached by hand.
+- **One version source**: `beacon pack --set-version` exists per pack; add a project-wide
+  `--version` / `BEACON_VERSION` that stamps every manifest of a release in one step (with
+  `versionPolicy: manual`).
+- **Test world next to the release**: a "no packs" world linked to the dev packs plus the
+  template and add-on outputs from one command with predictable names (`targets` +
+  `embedPacks: false` cover most of it; the gap is a world whose pack lists point at the dev
+  UUIDs, 4.2).
+- **Project-owned build config**: everything a build needs stays in `config.json` and
+  `module.json`. Projects synced from a shared template get their build scripts and CI
+  workflows overwritten on every sync, so nothing project-specific may live there; `beacon
+  init` templates should keep CI files generic (call `beacon pack`, upload `dist/`).
+- **Debug switches stripped from release**: a target `define` such as `LOG: false` plus
+  `--minify-syntax` (B11) removes logging code from release bundles; document the pattern.
+
+## B14. World and art tooling (to decide: core or plugins)
+
+Headless world-save operations that map projects needed: void or flat world generation,
+removing everything outside a polygon play area, filling blocks, a top-down render of the map
+with a legend (for review in pull requests), and headless screenshots or key art for store
+pages. World *conversion* and block-level editing already have mature external tools; the
+likely shape is a plugin (5.10) or an external tool driven by `beacon`, with only the world
+generation that `beacon init` and the dev world need (14.2) in core.
+
+## B15. In-game verification workflow
+
+In-game checking is the bottleneck, and it is done by a person.
+
+- **Test checklist per change**: from the diff of emitted packs between two builds (files,
+  ids, lang keys, functions), produce a short list of what to check in game.
+- **Content log import**: parse a pasted content log into diagnostics mapped back to source
+  files (emit ledger + symbol table), so errors seen in game land in the same view as
+  `beacon check`.
+
 ## B9. Other
 
 - TUI for the CLI.
