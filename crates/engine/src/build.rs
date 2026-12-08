@@ -366,6 +366,22 @@ fn plans(
             diags.push(bad("uuidSeed must be non-empty [A-Za-z0-9._-]".into()));
         }
     }
+    // two variants with one seed would share UUIDs and release records
+    let mut seeds: BTreeMap<&str, &String> = BTreeMap::new();
+    for (name, v) in &cfg.beacon.variants {
+        if let Some(prev) = seeds.insert(v.seed_of(name), name) {
+            diags.push(
+                Diagnostic::new(
+                    Code::ConfigField,
+                    format!(
+                        "variants {prev:?} and {name:?} have the same uuidSeed {:?}; give each variant its own",
+                        v.seed_of(name)
+                    ),
+                )
+                .at(RelPath::parse(CONFIG_FILE).expect("const"), None, None),
+            );
+        }
+    }
     // artifact file stems (`<target><suffix>`) of every target and variant must differ
     let mut stems: BTreeMap<String, String> = BTreeMap::new();
     for (name, t) in targets {

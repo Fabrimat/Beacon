@@ -360,7 +360,7 @@ fn forbid_blocks_the_build() {
 #[test]
 fn bad_variant_config_is_reported() {
     type Edit = fn(&mut Value);
-    let cases: [(&str, Edit); 5] = [
+    let cases: [(&str, Edit); 6] = [
         ("unknown variant", |c| {
             c["beacon"]["targets"]["world"]["variants"] = serde_json::json!(["nope"])
         }),
@@ -376,6 +376,9 @@ fn bad_variant_config_is_reported() {
         ),
         ("suffix must be", |c| {
             c["beacon"]["variants"]["lite"]["suffix"] = " lite/..".into()
+        }),
+        ("same uuidSeed", |c| {
+            c["beacon"]["variants"]["other"] = serde_json::json!({"uuidSeed": "lite"})
         }),
         ("bad exclude glob", |c| {
             c["beacon"]["variants"]["lite"]["exclude"] = serde_json::json!(["RP/[x"])
@@ -399,4 +402,52 @@ fn bad_variant_config_is_reported() {
             r.report.artifacts
         );
     }
+}
+
+#[test]
+fn two_editions_keep_their_own_variant_releases() {
+    let d = fixture();
+    let p = d.path();
+    edit_config(p, |c| {
+        c["beacon"]["targets"]["edu"] = serde_json::json!({
+            "edition": "education", "artifact": "mcworld", "world": "worlds/main",
+            "targetVersion": "1.21.50", "variants": ["lite"]
+        });
+        // the `<output>/...` form names one output
+        c["beacon"]["variants"]["lite"]["exclude"] = serde_json::json!([
+            "main/RP/sounds/game/music/**",
+            "main/BP/functions/game/music/**"
+        ]);
+    });
+    let rec = |p: &Path, ed: &str| {
+        lock(p)["variants"]["lite"]["releases"]["main/BP"][ed]["version"].clone()
+    };
+    ok(&run(p, None, true));
+    assert_eq!(rec(p, "bedrock"), serde_json::json!([1, 0, 0]));
+    assert_eq!(rec(p, "education"), serde_json::json!([1, 0, 0]));
+    write(p, "src/game/functions/start.mcfunction", "say v2\n");
+    ok(&run(p, None, true));
+    assert_eq!(rec(p, "bedrock"), serde_json::json!([1, 0, 1]));
+    assert_eq!(rec(p, "education"), serde_json::json!([1, 0, 1]));
+    let z = zip(p, "beacon-variants-edu-lite.mcworld");
+    assert!(!z.keys().any(|k| k.contains("music")), "{:?}", z.keys());
+}
+
+#[test]
+fn a_project_without_variants_has_no_variant_records() {
+    let d = fixture();
+    let p = d.path();
+    edit_config(p, |c| {
+        c["beacon"].as_object_mut().unwrap().remove("variants");
+        for t in c["beacon"]["targets"].as_object_mut().unwrap().values_mut() {
+            t.as_object_mut().unwrap().remove("variants");
+        }
+    });
+    let r = run(p, None, true);
+    ok(&r);
+    assert_eq!(r.report.artifacts.len(), 3);
+    assert!(r.report.packs.iter().all(|v| v.variant.is_none()));
+    let l = lock(p);
+    assert!(l.get("variants").is_none(), "{l}");
+    assert!(l["outputs"]["main"]["editions"]["bedrock"]["BP"]["release"].is_object());
 }

@@ -241,6 +241,8 @@ Generated, committed, not hand-edited. Holds:
   that way); world template header UUIDs stay per edition (separate store products).
 - Script module UUID per output (used as the debugger's `targetModuleUuid`).
 - Last released version and content hash per pack (each BP, RP, world template, skin pack).
+- Release records of package variants (`variants.<seed>`, BACKLOG B11, 14.7); their UUIDs are
+  derived, never stored.
 - Resolved plugin sources (git URL + full commit SHA + content hash, 5.10) and schema set version.
 - `canonicalVersion` (version of the canonical JSON writer) and the bundler name + version.
   Changing either changes content hashes, so it is an explicit `beacon migrate` step, never a
@@ -1582,11 +1584,13 @@ artifacts (e.g. a world without one optional feature) from `config.json` alone.
   static outputs are never filtered. `forbid` is checked on the final merged packs (static
   ones too): `VariantForbidden` (BCN0230), and nothing is written.
 - **Identity**: `Lockfile::variant_view(seed)` derives every UUID (outputs, script module,
-  world templates, skin packs) as `blake3("beacon-variant\0" seed "\0" uuid)` and swaps in the
+  world templates, and the skin pack a `marketplace` zip embeds) as `blake3("beacon-variant\0" seed "\0" uuid)` and swaps in the
   variant's release records; the variant plan uses the view everywhere (manifests, pack
   lists, template header, release), so references are consistent by construction. Static
   outputs keep their UUIDs.
-- **Versions**: `beacon.lock.json` `variants.<seed>.releases.<key>.<edition>`; written only once
+- **Versions**: `beacon.lock.json` `variants.<seed>.releases.<key>.<edition>` (one record per
+  edition, also with `sharedEditionUuids`; `rename-output` moves them, two variants with one
+  seed are `ConfigField`); written only once
   a variant is released, so lockfiles of projects without variants are byte-identical.
   `beacon pack` settles variant packs from their own content hashes (`PackVersion.variant` in
   the report); a change the variant excludes bumps only the base.

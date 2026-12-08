@@ -244,8 +244,8 @@ pub(crate) fn assemble(
     Some(out)
 }
 
-/// Writes `entries` as `dist/<name>-<target>[<variant suffix>].<ext>` (or `--out`) through the containment and
-/// link checks.
+/// Writes `entries` as `dist/<name>-<target>[<variant suffix>].<ext>` (or `--out`) through
+/// the containment and link checks.
 pub(crate) fn publish(cx: &ArtifactCx, a: &mut Attempt, ext: &str, entries: &[(RelPath, Body)]) {
     let entries: Vec<(RelPath, &Body)> = entries.iter().map(|(p, b)| (p.clone(), b)).collect();
 

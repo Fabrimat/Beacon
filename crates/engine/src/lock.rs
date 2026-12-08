@@ -405,6 +405,14 @@ impl Lockfile {
             )
         })?;
         self.outputs.insert(to.to_owned(), entry);
+        // variant release records follow the output (BACKLOG B11)
+        for v in self.variants.values_mut() {
+            for p in ["BP", "RP"] {
+                if let Some(r) = v.releases.remove(&format!("{from}/{p}")) {
+                    v.releases.insert(format!("{to}/{p}"), r);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -437,20 +445,34 @@ impl Lockfile {
 
 impl Lockfile {
     /// Calls `f` with the release key of every pack entry (one call per edition entry).
-    fn each_pack(&mut self, mut f: impl FnMut(String, &mut PackLock)) {
+    /// The edition is `None` for a `shared` entry (one entry serves every edition).
+    fn each_pack(&mut self, mut f: impl FnMut(String, Option<Edition>, &mut PackLock)) {
         for (id, o) in &mut self.outputs {
-            for e in o.shared.iter_mut().chain(o.editions.values_mut()) {
-                f(format!("{id}/BP"), &mut e.bp);
-                f(format!("{id}/RP"), &mut e.rp);
+            let entries = o
+                .shared
+                .iter_mut()
+                .map(|e| (None, e))
+                .chain(o.editions.iter_mut().map(|(ed, e)| (Some(*ed), e)));
+            for (ed, e) in entries {
+                f(format!("{id}/BP"), ed, &mut e.bp);
+                f(format!("{id}/RP"), ed, &mut e.rp);
             }
         }
         for (prefix, map) in [("world:", &mut self.worlds), ("skins:", &mut self.skins)] {
             for (dir, m) in map.iter_mut() {
-                for p in m.editions.values_mut() {
-                    f(format!("{prefix}{dir}"), p);
+                for (ed, p) in m.editions.iter_mut() {
+                    f(format!("{prefix}{dir}"), Some(*ed), p);
                 }
             }
         }
+    }
+
+    /// Keeps only `ed`'s entry of a per-edition release map (`None` = all of them).
+    fn only(mut m: BTreeMap<Edition, Release>, ed: Option<Edition>) -> BTreeMap<Edition, Release> {
+        if let Some(ed) = ed {
+            m.retain(|e, _| *e == ed);
+        }
+        m
     }
 
     /// The lock as a variant build sees it (BACKLOG B11): every UUID derived from `seed`
@@ -463,11 +485,12 @@ impl Lockfile {
         for o in v.outputs.values_mut() {
             o.script_module = variant_uuid(seed, &o.script_module);
         }
-        v.each_pack(|key, p| {
+        v.each_pack(|key, ed, p| {
             p.header = variant_uuid(seed, &p.header);
             p.module = variant_uuid(seed, &p.module);
             p.release = None;
-            p.releases = recs.releases.get(&key).cloned().unwrap_or_default();
+            // a per-edition entry holds only its own edition's record
+            p.releases = Self::only(recs.releases.get(&key).cloned().unwrap_or_default(), ed);
         });
         v
     }
@@ -477,12 +500,10 @@ impl Lockfile {
     pub fn store_variant(&mut self, seed: &str, view: &Lockfile) {
         let mut view = view.clone();
         let mut recs = VariantLock::default();
-        view.each_pack(|key, p| {
-            if !p.releases.is_empty() {
-                recs.releases
-                    .entry(key)
-                    .or_default()
-                    .extend(std::mem::take(&mut p.releases));
+        view.each_pack(|key, ed, p| {
+            let own = Self::only(std::mem::take(&mut p.releases), ed);
+            if !own.is_empty() {
+                recs.releases.entry(key).or_default().extend(own);
             }
         });
         if !recs.releases.is_empty() {
@@ -629,5 +650,43 @@ mod tests {
             l.version_of("game", Pack::Behavior, Edition::Bedrock),
             [1, 4, 0]
         );
+
+        // renaming the output moves the variant records
+        l.rename_output("game", "main").unwrap();
+        assert!(l.variants["lite"].releases.contains_key("main/RP"));
+        assert!(!l.variants["lite"].releases.contains_key("game/RP"));
+    }
+
+    #[test]
+    fn variant_releases_stay_per_edition() {
+        let rel = |v: [u32; 3], h: &str| Release {
+            version: v,
+            hash: h.into(),
+        };
+        let mut l = Lockfile::default();
+        let mut o = OutputLock::default();
+        o.editions.insert(Edition::Bedrock, new_edition());
+        o.editions.insert(Edition::Education, new_edition());
+        l.outputs.insert("game".into(), o);
+        let mut v = l.variant_view("lite");
+        for ed in [Edition::Bedrock, Edition::Education] {
+            v.entry_mut("game/BP", ed)
+                .unwrap()
+                .releases
+                .insert(ed, rel([1, 0, 0], "a"));
+        }
+        l.store_variant("lite", &v);
+        // second run: both editions bumped
+        let mut v = l.variant_view("lite");
+        for ed in [Edition::Bedrock, Edition::Education] {
+            let e = v.entry_mut("game/BP", ed).unwrap();
+            assert_eq!(e.releases.len(), 1, "{ed:?} sees only its own record");
+            e.releases.insert(ed, rel([1, 0, 1], "b"));
+        }
+        l.store_variant("lite", &v);
+        let r = &l.variants["lite"].releases["game/BP"];
+        for ed in [Edition::Bedrock, Edition::Education] {
+            assert_eq!(r[&ed], rel([1, 0, 1], "b"), "{ed:?}");
+        }
     }
 }
