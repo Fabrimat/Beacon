@@ -604,6 +604,8 @@ fn dap_rejects_http() {
         "arguments": {"host": "127.0.0.1", "port": port}})
     .to_string();
     let mut s = TcpStream::connect(addr).unwrap();
+    // before the server drops the connection: macOS refuses socket options on a reset socket
+    s.set_read_timeout(Some(T)).unwrap();
     write!(
         s,
         "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
@@ -613,7 +615,6 @@ fn dap_rejects_http() {
     // the server drops the connection without answering
     server.join().unwrap();
     let mut rest = Vec::new();
-    s.set_read_timeout(Some(T)).unwrap();
     let _ = s.read_to_end(&mut rest);
     assert!(rest.is_empty(), "{}", String::from_utf8_lossy(&rest));
     assert!(game.accept().is_err(), "the adapter connected to the game");
