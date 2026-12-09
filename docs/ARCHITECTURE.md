@@ -665,9 +665,11 @@ Before the LSP exists, a problem-matcher snippet gives in-editor errors from `be
 
 Upstream: [Mojang/minecraft-debugger](https://github.com/Mojang/minecraft-debugger), MIT,
 actively maintained. A VS Code extension bridging DAP to Minecraft's script debugger over TCP
-(default port 19144). The wire protocol (framing, `ProtocolVersion` 1 to 6, handshake) and the
-`launch.json` fields are **verified** against upstream `ee78817` (2026-02-05) and recorded
-feature by feature in [debugger-parity.md](debugger-parity.md).
+(default port 19144). The wire protocol (framing, `ProtocolVersion` 1 to 11, handshake, debugger
+requests, native diagnostics descriptors) and the `launch.json` fields are **verified** against
+the released extension `v1.61.0` (`ac0b5899`, 2026-11-10; upstream `main` was rewound, so the
+release tag is the reference) and recorded feature by feature in
+[debugger-parity.md](debugger-parity.md).
 
 - **Interop**: correct sourcemaps; `launch.json` generated **per output** with the source-map
   roots and `targetModuleUuid` from the lockfile (dev UUID for dev builds). The VS Code
@@ -1631,8 +1633,8 @@ official VS Code extension; design in 6.6, feature inventory in
 | PR | Content |
 |---|---|
 | 1 | Parity matrix and design docs. |
-| 2 | `beacon-debugger` crate: wire, protocol and session, source maps, DAP (`beacon debug dap`), REPL (`beacon debug attach`), log output, command and reload requests. |
-| 3 | Profiler, reload on source change, stats and `.mcstats` replay in the crate and the REPL, plus `beacon debug replay <file> [--speed HZ]`. |
+| 2 | `beacon-debugger` crate: wire, protocol and session, source maps, DAP (`beacon debug dap`), REPL (`beacon debug attach`), log output, command and reload requests, protocol 1 to 11 plumbing (debugger requests, `SchemaEvent` parsing, set-active). |
+| 3 | Profiler, reload on source change, stats (descriptor model, aggregation, CSV) and `.mcstats` replay in the crate and the REPL, plus `beacon debug replay <file> [--speed HZ]`. |
 | 4 | Desktop Debugger screen (home panel features, live diagnostics, replay, profiler). |
 
 Testing: a mock game endpoint in the crate; the official adapter as an oracle for the mock; the
