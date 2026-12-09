@@ -20,51 +20,53 @@ covers it and when, and records the design. Context: [ARCHITECTURE.md](ARCHITECT
   keep the Microsoft copyright header and add the MIT notice to `NOTICE` (ARCHITECTURE 6.6 and
   13).
 
-Status values: `planned: PR n` (see the PR plan below), `n/a (reason)`. Nothing is built yet.
+Status values: `done (PR n)`, `planned: PR n` (see the PR plan below), `n/a (reason)`. PR 2 is
+built: the crate is `crates/debugger` (`beacon-debugger`), wired into the CLI by
+`crates/cli/src/debug.rs`; ARCHITECTURE 14.8 has the as-built summary.
 
 ## 1. Parity matrix
 
-Beacon names used below: `beacon-debugger` is the new crate (added in PR 2); DAP is the Debug
+Beacon names used below: `beacon-debugger` is the crate in `crates/debugger` (added in PR 2); DAP is the Debug
 Adapter Protocol; "REPL" is `beacon debug attach`; "app" is the desktop Debugger screen.
 
 ### 1.1 Attach configuration and config provider
 
 | Feature | Extension behaviour (upstream file) | Beacon design | Status |
 |---|---|---|---|
-| Debug type and request | Type `minecraft-js`, request `attach` only; the debugger now declares languages `javascript` and `typescript` (`package.json`, `src/session.ts` `attachRequest`). | DAP `attach` request accepts the same field names. Type string and languages are irrelevant to a DAP client. | planned: PR 2 |
-| `mode` | `connect` (default) or `listen` (`package.json`, `session.ts`). `listen`: the debugger is the server, the game connects (`/script debugger connect`, Bedrock client). `connect`: the game listens (BDS, `/script debugger listen`). | Same two modes and default. A new attach clears any cached diagnostics schema (`clearSchema`, same on terminate). A failed attach (connect retries exhausted, listen error) is error 1004 "Failed to attach debugger to Minecraft." with the cause logged. | planned: PR 2 |
-| `host` | Default `localhost` (`session.ts` `attachRequest`); only used by `connect`. | Same. | planned: PR 2 |
-| `port` | Number; no default in the adapter, the initial config uses 19144 (`package.json`). Neither `port` nor `inputPort` gives error 1001 "invalid port". | Same error 1001 when `port` is missing or invalid, except when resolved from a Beacon project (`beaconTarget` / `beaconOutput` or `--project`), where it defaults to 19144 (the README's default port). The CLI `--port` defaults to 19144. | planned: PR 2 |
-| `inputPort` | String; the config provider sets `${command:PromptForPort}` when `port` is absent, which runs the `extension.minecraft-js.getPort` input box (`src/config-provider.ts`, `src/extension.ts`). Parsed with `parseInt`. | A DAP client has no prompt: `inputPort` is accepted as a string port for config compatibility, never prompted. The REPL takes `--port`. | planned: PR 2 |
-| `localRoot` | Normalised path of the scripts folder; base for relative paths when there is no source map, and for module maps. Provider default `${workspaceFolder}/scripts/` when absent (`config-provider.ts`, `package.json`). | Same field. When `beaconTarget` / `beaconOutput` is given, resolved from the debug mirror (below). With neither, defaults to `<cwd>/scripts`. | planned: PR 2 |
-| `sourceMapRoot` | Folder with the `.map` files (or `.js` files with inline maps); enables source mapping (`session.ts`, `src/source-maps.ts`). | Same field. | planned: PR 2 |
-| `generatedSourceRoot` | Folder of the emitted `.js`; defaults to `sourceMapRoot` (`source-maps.ts`). | Same field and default. | planned: PR 2 |
-| `moduleMapping` | Object: module file name the game reports to a path of that module's `.js`; each gets its own source-map set rooted at `dirname(value)` and looked up by basename (`session.ts` `createModuleMap`, `mapStackFrames`). Used for modules shipped outside the pack. | Same semantics for stack traces and profiler captures. | planned: PR 2 |
-| `targetModuleUuid` | Script module UUID from the pack manifest; kept only if it matches the UUID pattern, lowercased (`session.ts`, `src/utils.ts` `isUUID`). | Same. | planned: PR 2 |
-| `passcode` | If set, used instead of prompting when the game requires one (`session.ts`). | Same field; no prompt in DAP (see handshake). | planned: PR 2 |
-| `%localappdata%` / `%appdata%` expansion | Any top-level string arg that starts with `%localappdata%` (case-insensitive) is rewritten with `path.join(LOCALAPPDATA, rest)`; in v1.61.0 the same for `%appdata%` with `APPDATA` (Roaming) (`session.ts` `resolveEnvironmentVariables`; the README's default packs folder is now `%appdata%\Minecraft Bedrock\Users\Shared\games\com.mojang`). | Same, from `LOCALAPPDATA` and `APPDATA`. If the variable is unset the session ends with a message naming the field. | planned: PR 2 |
-| `launch` request | `launchRequest` is an empty stub: no launch, no response (`session.ts`). Declared `attach` configs only. | `launch` returns a clear error ("use attach"). Starting the game stays with the desktop app's Play. | n/a (not implemented upstream) |
-| Default config provider | Fills `type`, `request` (`attach`), `name` ("Attach to Minecraft"), `localRoot`, and the port prompt, so F5 works without `launch.json` (`config-provider.ts`). | The DAP defaults above; `beacon debug-config` (existing) prints a full config for editors. | planned: PR 2 |
-| Initial config and snippet | "Attach to Minecraft": connect, `localRoot` `${workspaceFolder}/scripts`, host localhost, port 19144 (`package.json` `initialConfigurations`, `configurationSnippets`). | `beacon debug-config --json` already prints the resolved config; PR 2 extends it with the new fields. | planned: PR 2 |
+| Debug type and request | Type `minecraft-js`, request `attach` only; the debugger now declares languages `javascript` and `typescript` (`package.json`, `src/session.ts` `attachRequest`). | DAP `attach` request accepts the same field names. Type string and languages are irrelevant to a DAP client. | done (PR 2) |
+| `mode` | `connect` (default) or `listen` (`package.json`, `session.ts`). `listen`: the debugger is the server, the game connects (`/script debugger connect`, Bedrock client). `connect`: the game listens (BDS, `/script debugger listen`). | Same two modes and default. A new attach clears any cached diagnostics schema (`clearSchema`, same on terminate). A failed attach (connect retries exhausted, listen error) is error 1004 "Failed to attach debugger to Minecraft." with the cause logged. | done (PR 2) |
+| `host` | Default `localhost` (`session.ts` `attachRequest`); only used by `connect`. | Same. | done (PR 2) |
+| `port` | Number; no default in the adapter, the initial config uses 19144 (`package.json`). Neither `port` nor `inputPort` gives error 1001 "invalid port". | Same error 1001 when `port` is missing or invalid (port 0, as upstream, falls back to `inputPort`), except when a DAP attach names `beaconTarget` / `beaconOutput`, where the project gives 19144 (the README's default port). The REPL's `--port` defaults to 19144. | done (PR 2) |
+| `inputPort` | String; the config provider sets `${command:PromptForPort}` when `port` is absent, which runs the `extension.minecraft-js.getPort` input box (`src/config-provider.ts`, `src/extension.ts`). Parsed with `parseInt`. | A DAP client has no prompt: `inputPort` is accepted as a string port for config compatibility, parsed like `parseInt` (leading digits), never prompted. The REPL takes `--port`. | done (PR 2) |
+| `localRoot` | Normalised path of the scripts folder; base for relative paths when there is no source map, and for module maps. Provider default `${workspaceFolder}/scripts/` when absent (`config-provider.ts`, `package.json`). | Same field. When `beaconTarget` / `beaconOutput` is given, resolved from the debug mirror (below). With neither, empty, as in the upstream adapter (the `${workspaceFolder}/scripts/` default is the config provider's). The REPL resolves the project's dev target when no root is given. | done (PR 2) |
+| `sourceMapRoot` | Folder with the `.map` files (or `.js` files with inline maps); enables source mapping (`session.ts`, `src/source-maps.ts`). | Same field. | done (PR 2) |
+| `generatedSourceRoot` | Folder of the emitted `.js`; defaults to `sourceMapRoot` (`source-maps.ts`). | Same field and default. | done (PR 2) |
+| `moduleMapping` | Object: module file name the game reports to a path of that module's `.js`; each gets its own source-map set rooted at `dirname(value)` and looked up by basename (`session.ts` `createModuleMap`, `mapStackFrames`). Used for modules shipped outside the pack. | Same semantics for stack traces and profiler captures. | done (PR 2) |
+| `targetModuleUuid` | Script module UUID from the pack manifest; kept only if it matches the UUID pattern, lowercased (`session.ts`, `src/utils.ts` `isUUID`). | Same. | done (PR 2) |
+| `passcode` | If set, used instead of prompting when the game requires one (`session.ts`). | Same field; no prompt in DAP (see handshake). | done (PR 2) |
+| `%localappdata%` / `%appdata%` expansion | Any top-level string arg that starts with `%localappdata%` (case-insensitive) is rewritten with `path.join(LOCALAPPDATA, rest)`; in v1.61.0 the same for `%appdata%` with `APPDATA` (Roaming) (`session.ts` `resolveEnvironmentVariables`; the README's default packs folder is now `%appdata%\Minecraft Bedrock\Users\Shared\games\com.mojang`). | Same, from `LOCALAPPDATA` and `APPDATA`; an unset variable joins onto an empty base, as upstream. | done (PR 2) |
+| `launch` request | `launchRequest` is an empty stub: no launch, no response (`session.ts`). Declared `attach` configs only. | `launch` returns error 1000 "launch is not supported: start the game, then use `attach`". Starting the game stays with the desktop app's Play. | done (PR 2) |
+| Default config provider | Fills `type`, `request` (`attach`), `name` ("Attach to Minecraft"), `localRoot`, and the port prompt, so F5 works without `launch.json` (`config-provider.ts`). | The DAP defaults above; `beacon debug-config` (existing) prints a full config for editors. | done (PR 2) |
+| Initial config and snippet | "Attach to Minecraft": connect, `localRoot` `${workspaceFolder}/scripts`, host localhost, port 19144 (`package.json` `initialConfigurations`, `configurationSnippets`). | `beacon debug-config --json` prints the resolved config, unchanged by PR 2 (its resolution now lives in `crates/engine/src/debug.rs` `resolve`, shared with the debugger). | done (PR 2) |
 | `preLaunchTask` | Used in the README samples; VS Code feature, not the adapter's. | Editor concern. Beacon's own flow runs `beacon watch` or `beacon dev`. | n/a (editor feature) |
-| Beacon project attach | Not upstream. | `beaconTarget` / `beaconOutput` (+ `project`) replace the roots: localRoot, sourceMapRoot, generatedSourceRoot and targetModuleUuid come from the debug mirror and the lockfile (ARCHITECTURE 6.6). Same for `beacon debug attach --project`. | planned: PR 2 |
+| Beacon project attach | Not upstream. | `beaconTarget` / `beaconOutput` (+ `project`) fill the roots, `targetModuleUuid`, port, mode and host from the debug mirror and the lockfile (ARCHITECTURE 6.6); explicit fields win. A name that does not resolve is DAP error 1005. `beacon debug attach` does the same with `--project`, `--target`, `--output` (a `--target` / `--output` that does not resolve is exit 2). | done (PR 2) |
 
 ### 1.2 Transport, framing, envelopes
 
 | Feature | Extension behaviour (upstream file) | Beacon design | Status |
 |---|---|---|---|
-| Length-prefix framing | Each message is 8 lowercase hex digits plus `\n` (9 bytes), then the JSON, then `\n`; the length counts the JSON plus the trailing newline (`session.ts` `sendDebuggeeMessage`, `src/message-stream-parser.ts`). Reader takes 9 bytes, parses hex, reads that many bytes, `JSON.parse`. | `wire` module: same framing, incremental reader over a `Read`, writer behind a mutex. Rejects an unparsable prefix, and a length over a cap (decided in PR 2) instead of allocating blindly. | planned: PR 2 |
-| Envelope: request | Adapter to game: `{"type":"request","request":{"request_seq":N,"command":"...","args":{...}}}`; `request_seq` is the DAP request seq (`session.ts` `makeRequestPayload`). | Same; the session keeps a pending map keyed by `request_seq`. | planned: PR 2 |
-| Envelope: response | Game to adapter: `{"type":"response","request_seq":N,"body":...}` or with `"error"`; a response without a pending entry is ignored; an `error` logs "Debugee response error" and rejects (`session.ts` `handleDebugeeResponse`). | Same (no timeout, as upstream): a silent game leaves the request pending until disconnect, which fails every pending request; the REPL's automatic stack trace on a stop waits at most 5 s. | planned: PR 2 |
-| Envelope: event | Game to adapter: `{"type":"event","event":{"type":"<Name>",...}}`; dispatched through a registry keyed by event type (`StoppedEvent`, `ThreadEvent`, `PrintEvent`, `NotificationEvent`, `ProtocolEvent`, `StatEvent2`, `ProfilerCapture`, `SchemaEvent`); an unregistered type is only warned about (`session.ts` `registerServerEvents`, `src/protocol-events.ts` `DebuggeeEventRegistry`). | Same registry shape; unknown events are logged and skipped. | planned: PR 2 |
-| Envelope: debuggee-response | Version 7 and above: `{"type":"debuggee-response","event":{"request_seq":N,"success":bool,"response_message":string,"args":any}}` answers a `debugger-request`; it is ignored with a warning when the game's version is below 7 (`session.ts` `receiveDebugeeMessage`, `protocol-events.ts` `DebuggeeResponseEnvelope`). Any other envelope type is logged as "Unknown message type". | Same. | planned: PR 2 |
-| Adapter-to-game messages | Fire-and-forget messages have the shape `{"type":"<name>", ...}`: `protocol`, `resume`, `stopOnException`, `minecraftCommand`, `startProfiler`, `stopProfiler`, `breakpoints` (legacy handler), `diagnostics-set-active` (version 11); plus the request envelopes `request` and `debugger-request` (`session.ts`, `breakpoints-legacy.ts`, `src/protocol-events.ts` `OutgoingEventType`). | Typed message enum in `protocol`. | planned: PR 2 |
-| Message shapes by version | Protocol 8 ("new serialization tech (Cereal)") flattened several messages. `minecraftCommand`: below 5 flat `{command:<text>, dimension_type}`, 5 to 7 nested `{command:{command, dimension_type}}`, 8 and above flat again. `startProfiler` / `stopProfiler`: below 8 nested under `profiler`, 8 and above flat (`target_module_uuid`, `captures_path`). `debugger-request`: version 7 nested `{request:{request_seq, request, args}}`, 8 and above flat `{request_seq, request, args}`. `breakpoints` (legacy handler): v1.61.0 always sends the flat form `{path, breakpoints}`; the earlier reading sent it nested `{breakpoints:{path, breakpoints}}` (`session.ts`, `src/requests/request-manager.ts`, `breakpoints-legacy.ts`; the types named `...Legacy...` in `protocol-events.ts` are the nested ones). `request` and `protocol` shapes are unchanged. | One writer per message with the version switch in one place. For the legacy breakpoints message (only used below version 6) follow v1.61.0 (flat); no game below 6 is in reach to confirm, so this is an open point. | planned: PR 2 |
-| Listen: socket | `net.Server.listen(port)`: all interfaces. The first connection closes the server (one session per listen). The game is the client (`session.ts` `listen`). | Listens on `127.0.0.1` by default; `listenAddress` / `--listen-address` opts in to other interfaces (remote devices). Deliberate deviation: upstream exposes the port on every interface. One connection, then the listener is closed. | planned: PR 2 |
-| Connect: socket and retries | 3 attempts, 500 ms apart, then terminate with "failed to connect debugger" (`session.ts` `connect`, `_connectionRetryAttempts`, `_connectionRetryWaitMs`). | Same 3 x 500 ms. | planned: PR 2 |
-| Socket close or error | Terminates the session (`TerminatedEvent`, notification "Session terminated, ...", status false) (`session.ts` `terminateSession`). | Same: DAP `terminated` event, REPL prints the reason and exits. | planned: PR 2 |
-| Disconnect request | Closes the listening server and the socket, replies (`session.ts` `disconnectRequest`). | Same. | planned: PR 2 |
-| Debug adapter hosting | The extension runs the adapter as a TCP DAP server on a random port inside the extension host (`src/server-debug-adapter-factory.ts`). | `beacon debug dap` (stdio) and `beacon debug dap --port N` (TCP on loopback). | planned: PR 2 |
+| Length-prefix framing | Each message is 8 lowercase hex digits plus `\n` (9 bytes), then the JSON, then `\n`; the length counts the JSON plus the trailing newline (`session.ts` `sendDebuggeeMessage`, `src/message-stream-parser.ts`). Reader takes 9 bytes, parses hex, reads that many bytes, `JSON.parse`. | `wire` module: same framing, incremental reader over a `Read`, writer behind a mutex. The prefix must be exactly 8 hex digits and `\n`; a length over 256 MiB is rejected instead of allocating blindly. Either ends the session. | done (PR 2) |
+| Envelope: request | Adapter to game: `{"type":"request","request":{"request_seq":N,"command":"...","args":{...}}}`; `request_seq` is the DAP request seq (`session.ts` `makeRequestPayload`). | Same shape; the session numbers requests itself (`request_seq` is its own counter, not the DAP seq) and keeps a pending map keyed by it. | done (PR 2) |
+| Envelope: response | Game to adapter: `{"type":"response","request_seq":N,"body":...}` or with `"error"`; a response without a pending entry is ignored; an `error` logs "Debugee response error" and rejects (`session.ts` `handleDebugeeResponse`). | Same (no timeout, as upstream): a silent game leaves the request pending until disconnect, which fails every pending request; the REPL's automatic stack trace on a stop waits at most 5 s. | done (PR 2) |
+| Envelope: event | Game to adapter: `{"type":"event","event":{"type":"<Name>",...}}`; dispatched through a registry keyed by event type (`StoppedEvent`, `ThreadEvent`, `PrintEvent`, `NotificationEvent`, `ProtocolEvent`, `StatEvent2`, `ProfilerCapture`, `SchemaEvent`); an unregistered type is only warned about (`session.ts` `registerServerEvents`, `src/protocol-events.ts` `DebuggeeEventRegistry`). | Same dispatch; unknown event types are skipped (upstream only warns on its own console). | done (PR 2) |
+| Envelope: debuggee-response | Version 7 and above: `{"type":"debuggee-response","event":{"request_seq":N,"success":bool,"response_message":string,"args":any}}` answers a `debugger-request`; it is ignored with a warning when the game's version is below 7 (`session.ts` `receiveDebugeeMessage`, `protocol-events.ts` `DebuggeeResponseEnvelope`). Any other envelope type is logged as "Unknown message type". | Same. | done (PR 2) |
+| Adapter-to-game messages | Fire-and-forget messages have the shape `{"type":"<name>", ...}`: `protocol`, `resume`, `stopOnException`, `minecraftCommand`, `startProfiler`, `stopProfiler`, `breakpoints` (legacy handler), `diagnostics-set-active` (version 11); plus the request envelopes `request` and `debugger-request` (`session.ts`, `breakpoints-legacy.ts`, `src/protocol-events.ts` `OutgoingEventType`). | Typed message enum in `protocol`. | done (PR 2) |
+| Message shapes by version | Protocol 8 ("new serialization tech (Cereal)") flattened several messages. `minecraftCommand`: below 5 flat `{command:<text>, dimension_type}`, 5 to 7 nested `{command:{command, dimension_type}}`, 8 and above flat again. `startProfiler` / `stopProfiler`: below 8 nested under `profiler`, 8 and above flat (`target_module_uuid`, `captures_path`). `debugger-request`: version 7 nested `{request:{request_seq, request, args}}`, 8 and above flat `{request_seq, request, args}`. `breakpoints` (legacy handler): v1.61.0 always sends the flat form `{path, breakpoints}`; the earlier reading sent it nested `{breakpoints:{path, breakpoints}}` (`session.ts`, `src/requests/request-manager.ts`, `breakpoints-legacy.ts`; the types named `...Legacy...` in `protocol-events.ts` are the nested ones). `request` and `protocol` shapes are unchanged. | One writer per message with the version switch in one place. For the legacy breakpoints message (only used below version 6) follow v1.61.0 (flat); no game below 6 is in reach to confirm, so this is an open point. | done (PR 2) |
+| Listen: socket | `net.Server.listen(port)`: all interfaces. The first connection closes the server (one session per listen). The game is the client (`session.ts` `listen`). | Listens on `127.0.0.1` by default; `listenAddress` / `--listen-address` opts in to other interfaces (remote devices), with a warning notice that the port is reachable from other machines. The bound address is logged ("Listening for the game on [addr].") next to upstream's port notice. Deliberate deviation: upstream exposes the port on every interface. One connection, then the listener is closed. | done (PR 2) |
+| Connect: socket and retries | 3 attempts, 500 ms apart, then terminate with "failed to connect debugger" (`session.ts` `connect`, `_connectionRetryAttempts`, `_connectionRetryWaitMs`). | Same 3 x 500 ms (each attempt also has a 5 s connect timeout). | done (PR 2) |
+| Socket close or error | Terminates the session (`TerminatedEvent`, notification "Session terminated, ...", status false) (`session.ts` `terminateSession`). | Same, once per session: the notice "Session terminated, <reason>." (also logged unless the level is Log), then DAP `terminated`; every pending request fails. The REPL prints the reason; later commands report that the session is gone. | done (PR 2) |
+| Disconnect request | Closes the listening server and the socket, replies (`session.ts` `disconnectRequest`). | Same. | done (PR 2) |
+| Debug adapter hosting | The extension runs the adapter as a TCP DAP server on a random port inside the extension host (`src/server-debug-adapter-factory.ts`). | `beacon debug dap` (stdio) and `beacon debug dap --port N [--host H]` (TCP, default `127.0.0.1`, connections served one after another; `--port 0` prints `DAP_PORT=<port>`; a non-loopback `--host` prints a warning, since nothing authenticates DAP clients). Header lines other than `Content-Length` and `Content-Type` (for example an HTTP request line, `Host`, `Origin`) fail the connection, so a browser aimed at the port cannot drive it. One `Session` per attach: attaching again on a DAP connection takes a fresh session (a `Session` attached twice returns error 1007). | done (PR 2) |
 
 ### 1.3 Protocol versions and handshake
 
@@ -79,69 +81,69 @@ can reject or answer with args); 8 new serialization (Cereal): several messages 
 
 | Feature | Extension behaviour (upstream file) | Beacon design | Status |
 |---|---|---|---|
-| `ProtocolEvent` | First event from the game: `type` `ProtocolEvent`, `version`, `plugins` (`name`, `module_uuid`), optional `require_passcode` (`session.ts` `handleProtocolEvent`). | `protocol` module parses it; everything else waits for it. | planned: PR 2 |
-| Reply | Adapter sends `{"type":"protocol","version":<the game's version>,"target_module_uuid":...,"passcode":...}` (it echoes the game's version, not 11). Undefined fields are dropped by `JSON.stringify`. | Same, omitting absent fields. | planned: PR 2 |
-| Version 1 and below | Terminates: "Downgrade Debugger Extension" (`session.ts` else branch). | Terminate with an error naming the version. | planned: PR 2 |
-| Version above 11 | Terminates: "Upgrade Debugger Extension" (`session.ts`, `DEBUGGER_PROTOCOL_VERSION`). | Terminate, naming the version and that Beacon supports up to 11. | planned: PR 2 |
-| Version 2 | Completes with no target and no passcode. | Same. | planned: PR 2 |
-| Version 3 to 11 | Passcode step, then plugin handling (next rows). | Same. | planned: PR 2 |
-| `require_passcode` | If required: `passcode` arg, else an input box "Enter Passcode" (`session.ts` `promptForPasscode`). | Config `passcode`, else the DAP session ends asking for `passcode`; the REPL prompts on its TTY (input is echoed). | planned: PR 2 |
-| No plugins (diagnostics-only) | Empty or missing `plugins`: warning, connection completes with no target; debugging unavailable, stats still work (`session.ts`). | Same; the source-path checks and target are skipped. | planned: PR 2 |
-| Target selection | `targetModuleUuid` valid and in the list: use it. In the list but not matching: warn, prompt. Exactly one plugin and no uuid: use it. Several and no uuid: warn, prompt (quick pick "Choose the Minecraft Add-On to debug", label = name, detail = uuid). Cancel: terminate "could not determine target". UUID compare is case sensitive against the lowercased arg (`session.ts`). | No quick pick in DAP: `targetModuleUuid` / `beaconTarget`, else the single plugin, else the session ends listing every plugin (name + uuid) so the user can set `targetModuleUuid`. The REPL offers a numbered choice on its TTY. | planned: PR 2 |
-| Capabilities | `supportsCommands` from version 4, `supportsProfiler` from 5, `supportsBreakpointsAsRequest` from 6, `supportsDebuggerRequests` from 7 (`session.ts` `getMinecraftCapabilities`); the diagnostics schema and activation depend on 9 and 11 (below). | Same flags (plus a schema flag at 9 and an activation flag at 11), exposed to the REPL, the DAP custom requests and the app. | planned: PR 2 |
-| Connection complete | Sends the reply, runs the source path checks (only with a target), builds source maps and the breakpoint handler, starts the file watcher, emits DAP `InitializedEvent`, optionally opens the diagnostics view (`session.ts` `onConnectionComplete`). | Same order. | planned: PR 2 |
-| `configurationDone` | Sends `{"type":"resume"}`: the game pauses after the attach until the client has sent breakpoints and exception filters (`session.ts`). | Same; the REPL sends it after its initial setup (`resume` is implicit on `attach` start). | planned: PR 2 |
-| Debugger requests (version 7) | A client (the diagnostics webview, or any DAP caller) sends the custom DAP request `debugger-request` with `{request:<name>, args?}`; the adapter wraps it in a `debugger-request` envelope with the DAP `request_seq`, waits for the matching `debuggee-response` (default timeout 10 s: error "Debugger request '<name>' timed out after 10000ms."), and returns the whole response envelope as the body. Without version 7: error 1003 "Debugger requests are not supported by the connected Minecraft instance."; a failed response (`success` false) is error 1003 with `response_message`; on disconnect every pending request is rejected with "Debugger session disconnected." (`session.ts` `customRequest`, `src/requests/request-manager.ts`, `debugger-request-schema.ts`). | `debugger-request` custom request with the same name, arguments, timeout and errors; REPL `request <name> [json]`. Request names and args are the game's, not interpreted by the adapter. | planned: PR 2 |
-| `DebuggerRequestResult` | The webview side: posts `debugger-request` messages, tracks in-flight requests (a duplicate with the same name is ignored), keeps the latest result per request and target (`client` or `server`, from `args.target`), and shows a banner: neutral "Waiting for client response", "Client success" with the game's `response_message`, "Client failure" or "Client error" (`webview-ui/src/diagnostics_panel/utilities/useDebuggerRequests.ts`, `controls/DebuggerRequestResult.tsx`; `src/requests/debugger-request-handler.ts` posts `debugger-request-result` with `status` ok or error, "No active debug session" when there is none). | App: same in-flight rule and result banner; the crate's request API returns `{success, response_message, args}`. | planned: PR 2 (crate API), PR 4 (banner) |
-| `SchemaEvent` (version 9) | Event `{type:"SchemaEvent", descriptors:[DiagnosticsTabDescriptor]}`: the game describes diagnostics tabs natively. The provider caches the latest schema and replays it to a listener that attaches later; an attach or terminate clears it (empty array) (`protocol-events.ts`, `src/diagnostics-schema.ts`, `src/stats/stats-provider.ts` `setSchema`, `clearSchema`). Descriptor fields: `name`, `stat_group_id`, `data_source` (`server`, `client`, `server_script`), `display_type` (`line_chart`, `stacked_line_chart`, `stacked_bar_chart`, `table`, `multi_column_table`, `dynamic_properties_table`), optional `title`, `y_label`, `tick_range`, `value_scalar`, `target_value`, `key_label`, `value_labels`, `show_search_box`, `statistic_id`, `statistic_ids`, `is_empty_tab` (version 10). The wire form is Cereal with snake_case names. | `stats` module: serde model of the descriptor, schema cache and clear on attach; parsing tolerates unknown fields. | planned: PR 2 (event parsing and cache), PR 3 (descriptor model in `stats`) |
-| `diagnostics-set-active` (version 11) | Message `{type:"diagnostics-set-active", collector_names:[...], active:bool}` turns the collectors of a tab on or off in the game. Sent only at version 11 or above. On panel load the webview syncs all tabs: one message with every active collector, one with every inactive one (`session.ts` `onSetDiagnosticsActive`, `onSyncDiagnosticsTabs`, `sendDiagnosticsSetActive`). | `diagnosticsSetActive` DAP custom request `{collectorNames, active}`, REPL `stats on` / `stats off <collector>`; skipped below version 11. | planned: PR 2 |
+| `ProtocolEvent` | First event from the game: `type` `ProtocolEvent`, `version`, `plugins` (`name`, `module_uuid`), optional `require_passcode` (`session.ts` `handleProtocolEvent`). | `protocol` module parses it; everything else waits for it. | done (PR 2) |
+| Reply | Adapter sends `{"type":"protocol","version":<the game's version>,"target_module_uuid":...,"passcode":...}` (it echoes the game's version, not 11). Undefined fields are dropped by `JSON.stringify`. | Same, omitting absent fields. | done (PR 2) |
+| Version 1 and below | Terminates: "Downgrade Debugger Extension" (`session.ts` else branch). | Terminate with an error naming the version. | done (PR 2) |
+| Version above 11 | Terminates: "Upgrade Debugger Extension" (`session.ts`, `DEBUGGER_PROTOCOL_VERSION`). | Terminate, naming the version and that Beacon supports up to 11. | done (PR 2) |
+| Version 2 | Completes with no target and no passcode. | Same. | done (PR 2) |
+| Version 3 to 11 | Passcode step, then plugin handling (next rows). | Same. | done (PR 2) |
+| `require_passcode` | If required: `passcode` arg, else an input box "Enter Passcode" (`session.ts` `promptForPasscode`). | Config `passcode`, else the DAP session ends asking for `passcode`; the REPL prompts on its TTY (input is echoed), and on a pipe ends asking for `--passcode`. | done (PR 2) |
+| No plugins (diagnostics-only) | Empty or missing `plugins`: warning, connection completes with no target; debugging unavailable, stats still work (`session.ts`). | Same; the source-path checks and target are skipped. | done (PR 2) |
+| Target selection | `targetModuleUuid` valid and in the list: use it. In the list but not matching: warn, prompt. Exactly one plugin and no uuid: use it. Several and no uuid: warn, prompt (quick pick "Choose the Minecraft Add-On to debug", label = name, detail = uuid). Cancel: terminate "could not determine target". UUID compare is case sensitive against the lowercased arg (`session.ts`). | No quick pick in DAP: `targetModuleUuid` / `beaconTarget`, else the single plugin, else the session ends listing every plugin (name + uuid) so the user can set `targetModuleUuid`. The REPL offers a numbered choice on its TTY. | done (PR 2) |
+| Capabilities | `supportsCommands` from version 4, `supportsProfiler` from 5, `supportsBreakpointsAsRequest` from 6, `supportsDebuggerRequests` from 7 (`session.ts` `getMinecraftCapabilities`); the diagnostics schema and activation depend on 9 and 11 (below). | Same four flags (`Capabilities` in `crates/debugger/src/protocol.rs`); the schema simply arrives from 9 and activation messages are skipped below 11. DAP `runCommand` / `reload` need commands (4), `startProfiler` / `stopProfiler` need the profiler (5). | done (PR 2) |
+| Connection complete | Sends the reply, runs the source path checks (only with a target), builds source maps and the breakpoint handler, starts the file watcher, emits DAP `InitializedEvent`, optionally opens the diagnostics view (`session.ts` `onConnectionComplete`). | Same order. | done (PR 2) |
+| `configurationDone` | Sends `{"type":"resume"}`: the game pauses after the attach until the client has sent breakpoints and exception filters (`session.ts`). | Same; the REPL sends `resume` on its first `c`, so breakpoints can be set before the game runs. | done (PR 2) |
+| Debugger requests (version 7) | A client (the diagnostics webview, or any DAP caller) sends the custom DAP request `debugger-request` with `{request:<name>, args?}`; the adapter wraps it in a `debugger-request` envelope with the DAP `request_seq`, waits for the matching `debuggee-response` (default timeout 10 s: error "Debugger request '<name>' timed out after 10000ms."), and returns the whole response envelope as the body. Without version 7: error 1003 "Debugger requests are not supported by the connected Minecraft instance."; a failed response (`success` false) is error 1003 with `response_message`; on disconnect every pending request is rejected with "Debugger session disconnected." (`session.ts` `customRequest`, `src/requests/request-manager.ts`, `debugger-request-schema.ts`). | `debugger-request` custom request (alias `debuggerRequest`) with the same arguments, timeout and errors; the game-side `request_seq` is the session's own counter. REPL `request <name> [json]`. Request names and args are the game's, not interpreted by the adapter. | done (PR 2) |
+| `DebuggerRequestResult` | The webview side: posts `debugger-request` messages, tracks in-flight requests (a duplicate with the same name is ignored), keeps the latest result per request and target (`client` or `server`, from `args.target`), and shows a banner: neutral "Waiting for client response", "Client success" with the game's `response_message`, "Client failure" or "Client error" (`webview-ui/src/diagnostics_panel/utilities/useDebuggerRequests.ts`, `controls/DebuggerRequestResult.tsx`; `src/requests/debugger-request-handler.ts` posts `debugger-request-result` with `status` ok or error, "No active debug session" when there is none). | App: same in-flight rule and result banner; the crate's request API (`Session::debugger_request`) returns the whole response payload (`request_seq`, `success`, `response_message`, `args`). | done (PR 2: crate API); planned: PR 4 (banner) |
+| `SchemaEvent` (version 9) | Event `{type:"SchemaEvent", descriptors:[DiagnosticsTabDescriptor]}`: the game describes diagnostics tabs natively. The provider caches the latest schema and replays it to a listener that attaches later; an attach or terminate clears it (empty array) (`protocol-events.ts`, `src/diagnostics-schema.ts`, `src/stats/stats-provider.ts` `setSchema`, `clearSchema`). Descriptor fields: `name`, `stat_group_id`, `data_source` (`server`, `client`, `server_script`), `display_type` (`line_chart`, `stacked_line_chart`, `stacked_bar_chart`, `table`, `multi_column_table`, `dynamic_properties_table`), optional `title`, `y_label`, `tick_range`, `value_scalar`, `target_value`, `key_label`, `value_labels`, `show_search_box`, `statistic_id`, `statistic_ids`, `is_empty_tab` (version 10). The wire form is Cereal with snake_case names. | The session keeps the raw descriptors (`Session::diagnostics_schema`), clears them on attach and terminate, and emits the DAP custom event `diagnosticsSchema` `{descriptors}` on every change; the custom request `diagnosticsSchema` returns them. A typed descriptor model in `stats` comes later. | done (PR 2: parsing and cache); planned: PR 3 (descriptor model in `stats`) |
+| `diagnostics-set-active` (version 11) | Message `{type:"diagnostics-set-active", collector_names:[...], active:bool}` turns the collectors of a tab on or off in the game. Sent only at version 11 or above. On panel load the webview syncs all tabs: one message with every active collector, one with every inactive one (`session.ts` `onSetDiagnosticsActive`, `onSyncDiagnosticsTabs`, `sendDiagnosticsSetActive`). | DAP custom requests `setDiagnosticsActive` `{collectorNames, active}` and `syncDiagnosticsTabs` `{collectorStates: {name: bool}}` (one message for the active collectors, one for the inactive ones); skipped below version 11. REPL `stats on` / `stats off <collector>` later. | done (PR 2: DAP and crate); planned: PR 3 (REPL) |
 
 ### 1.4 DAP surface
 
 | Feature | Extension behaviour (upstream file) | Beacon design | Status |
 |---|---|---|---|
-| Capabilities | `supportsConfigurationDoneRequest`; exception filter `exceptions` labelled "All Exceptions", default off (`session.ts` `initializeRequest`). Lines and columns start at 1. | Same capabilities and 1-based positions. | planned: PR 2 |
-| Exceptions | `setExceptionBreakpoints`: sends `{"type":"stopOnException","stopOnException":<filters non-empty>}` (`session.ts`). | Same; REPL `exceptions on/off`. | planned: PR 2 |
-| Threads | The game sends `StoppedEvent` and `ThreadEvent` with `reason` and `thread`; the adapter tracks a set (removed on `exited`) and forwards the DAP event; `threads` returns `thread 0x<hex id>` (`session.ts`). | Same. | planned: PR 2 |
-| `stackTrace` | Forwarded to the game as a request; frames `{id,name,filename,line,column}` mapped through source maps (module maps first); on a lookup error the frame has the name only; `totalFrames` = count (`session.ts` `stackTraceRequest`, `mapStackFrames`). | Same, including the name-only fallback. | planned: PR 2 |
-| `scopes` | Forwarded; maps `{name,reference,expensive}` to DAP scopes (`session.ts`). | Same. | planned: PR 2 |
-| `variables` | Forwarded; `{name,value,type,variablesReference,indexedVariables}`; the type is set on the variable (shown on hover) (`session.ts`). | Same. | planned: PR 2 |
-| `evaluate` | Forwarded; the body is returned as is. Used by watches and hover. The README says immediate mode (a debug console that runs code) and changing variables are unsupported (`session.ts`, `README.md`). | Same: no `setVariable`, no REPL-style code execution; `evaluate` is forwarded for watch and hover. REPL `eval <expr>` uses the same request. | planned: PR 2 |
-| Execution control | `continue`, `pause`, `next`, `stepIn`, `stepOut` are forwarded and the game body is returned (`session.ts`). | Same; REPL `c`, `p`, `n`, `s`, `o`. | planned: PR 2 |
-| `breakpointsClearedFromFileDelete` | Custom request. VS Code does not send `setBreakpoints` when a file is deleted, so the extension watches `onDidChangeBreakpoints`, and for removed breakpoints of a file that no longer exists sends this request, which re-runs the handler with an empty list (`src/extension.ts` `handleBreakpointChanges`, `session.ts` `customRequest`). | Custom request kept with the same name and arguments (`source.path`) for VS Code parity; the REPL clears breakpoints of deleted files itself. | planned: PR 2 |
-| Source breakpoints (`setBreakpoints`) | See 1.5. | See 1.5. | planned: PR 2 |
-| Log output | `LogOutputEvent` carries internal logs (connect attempts, roots, source-map findings) and game prints (`session.ts` `log`). | DAP `output` events (category from the level); the REPL prints to stdout. | planned: PR 2 |
-| `PrintEvent` | Game print: `message`, `logLevel`. Each `(file.js:N)` match of `\(([a-zA-Z0-9_\-./\\ ]+\.js):(\d+)\)` is looked up (column 0) and rewritten to `(./relative/file.ts:LINE) (file.js:N)`, relative to the workspace when possible; lookup errors are ignored; the output ends with one newline (`session.ts` `handlePrintEvent`). | Same rewrite, relative to the project root (or the DAP `localRoot` parent). | planned: PR 2 |
-| `NotificationEvent` | Game notification: `message`, `logLevel`; shown as an info, warning or error popup (`session.ts` `showNotification`). | Info/warn/error: DAP `output` events with the category set; the app shows a toast; the REPL prints. | planned: PR 2 |
-| Notifications from the adapter | "Listening for debugger connections on port", "Success! Debugger is now connected.", "Session terminated, ...", "Source maps enabled", and the source-path warnings (`session.ts`). | Same texts as log lines (no popups in DAP). | planned: PR 2 |
-| Dedicated server and client scenarios | README: Bedrock client uses `listen`; BDS uses `connect` after `script debugger listen` (`README.md`). | Both modes tested against the mock and in the in-game test below. | planned: PR 2 |
+| Capabilities | `supportsConfigurationDoneRequest`; exception filter `exceptions` labelled "All Exceptions", default off (`session.ts` `initializeRequest`). Lines and columns start at 1. | Same capabilities and 1-based positions. | done (PR 2) |
+| Exceptions | `setExceptionBreakpoints`: sends `{"type":"stopOnException","stopOnException":<filters non-empty>}` (`session.ts`). | Same; REPL `exc on` / `exc off`. | done (PR 2) |
+| Threads | The game sends `StoppedEvent` and `ThreadEvent` with `reason` and `thread`; the adapter tracks a set (removed on `exited`) and forwards the DAP event; `threads` returns `thread 0x<hex id>` (`session.ts`). | Same. | done (PR 2) |
+| `stackTrace` | Forwarded to the game as a request; frames `{id,name,filename,line,column}` mapped through source maps (module maps first); on a lookup error the frame has the name only; `totalFrames` = count (`session.ts` `stackTraceRequest`, `mapStackFrames`). | Same, including the name-only fallback. | done (PR 2) |
+| `scopes` | Forwarded; maps `{name,reference,expensive}` to DAP scopes (`session.ts`). | Same. | done (PR 2) |
+| `variables` | Forwarded; `{name,value,type,variablesReference,indexedVariables}`; the type is set on the variable (shown on hover) (`session.ts`). | Same. | done (PR 2) |
+| `evaluate` | Forwarded; the body is returned as is. Used by watches and hover. The README says immediate mode (a debug console that runs code) and changing variables are unsupported (`session.ts`, `README.md`). | Same: no `setVariable`, no REPL-style code execution; `evaluate` is forwarded for watch and hover. REPL `e <expr>` uses the same request (context `repl`, selected frame). | done (PR 2) |
+| Execution control | `continue`, `pause`, `next`, `stepIn`, `stepOut` are forwarded and the game body is returned (`session.ts`). | Same; REPL `c`, `p`, `n`, `s`, `o`. | done (PR 2) |
+| `breakpointsClearedFromFileDelete` | Custom request. VS Code does not send `setBreakpoints` when a file is deleted, so the extension watches `onDidChangeBreakpoints`, and for removed breakpoints of a file that no longer exists sends this request, which re-runs the handler with an empty list (`src/extension.ts` `handleBreakpointChanges`, `session.ts` `customRequest`). | Custom request kept with the same name and arguments (`source.path`) for VS Code parity; it runs in the same ordered queue as `setBreakpoints` (1.5). | done (PR 2) |
+| Source breakpoints (`setBreakpoints`) | See 1.5. | See 1.5. | done (PR 2) |
+| Log output | `LogOutputEvent` carries internal logs (connect attempts, roots, source-map findings) and game prints (`session.ts` `log`). | DAP `output` events with upstream's `LogOutputEvent` categories (Error `stderr`, Warn `console`, others `stdout`); the REPL prints to stdout with control characters escaped. | done (PR 2) |
+| `PrintEvent` | Game print: `message`, `logLevel`. Each `(file.js:N)` match of `\(([a-zA-Z0-9_\-./\\ ]+\.js):(\d+)\)` is looked up (column 0) and rewritten to `(./relative/file.ts:LINE) (file.js:N)`, relative to the workspace when possible; lookup errors are ignored; the output ends with one newline (`session.ts` `handlePrintEvent`). | Same rewrite (each match replaced in place), relative to the working folder: the DAP `project` argument or the adapter's folder (`--project` / current directory), with `./` when inside it. | done (PR 2) |
+| `NotificationEvent` | Game notification: `message`, `logLevel`; shown as an info, warning or error popup (`session.ts` `showNotification`). | DAP `output` event with category `important` (clients show it prominently); the app shows a toast; the REPL prints it with `warning:` / `error:` prefixes. | done (PR 2) |
+| Notifications from the adapter | "Listening for debugger connections on port", "Success! Debugger is now connected.", "Session terminated, ...", "Source maps enabled", and the source-path warnings (`session.ts`). | Same texts as DAP `output` events with category `important`; the REPL prints a notice that repeats the line just logged only once. | done (PR 2) |
+| Dedicated server and client scenarios | README: Bedrock client uses `listen`; BDS uses `connect` after `script debugger listen` (`README.md`). | Both modes tested against the mock; the in-game run is section 3. | done (PR 2; in-game run pending) |
 
 ### 1.5 Breakpoints
 
 | Feature | Extension behaviour (upstream file) | Beacon design | Status |
 |---|---|---|---|
-| v6 request | For each `setBreakpoints`: cache the breakpoints per source path; map them to the generated file; add the cached breakpoints of every other source that maps to the same generated file; sort by generated line; send request `setBreakpoints` with `args` `{path: <generated path, forward slashes, relative to generatedSourceRoot (or localRoot without maps)>, breakpoints: [lines]}` (columns are dropped, lines only); an empty list removes the cache entry (`src/breakpoints.ts`). | `breakpoints` module, same algorithm. | planned: PR 2 |
-| v6 response | Body `{breakpoints:[{verified}]}`; validated; the count must equal what was sent, else error; only the primary source's breakpoints are returned, `verified` from the game, unverified ones get the message "Breakpoint could not be set, source unknown to MC." (`breakpoints.ts`). | Same checks; errors become DAP error 1002 "Failed to set breakpoints for <path>"; the delete-file request fails with 1002 "Failed to clear breakpoints for <path>". | planned: PR 2 |
-| Legacy (version below 6) | Fire-and-forget message per generated file, rebuilt from every cached source each time: v1.61.0 sends `{"type":"breakpoints","path":<generated>,"breakpoints":[{"line":N,"column":0}] or omitted to clear}` (flat; see "Message shapes by version"); the DAP response is an empty body (no `verified`) (`src/breakpoints-legacy.ts`). | Same messages. Because the game never confirms, the DAP response marks each requested breakpoint `verified: true` (a client needs the array); assumption, noted here. | planned: PR 2 |
-| Handler choice | v6 handler when `supportsBreakpointsAsRequest`, else legacy (`session.ts`). | Same. | planned: PR 2 |
-| Before connect | `setBreakpoints` before the handler exists throws. | DAP error response; the REPL queues breakpoints given before the handshake and sends them after `Initialized`. | planned: PR 2 |
-| Position mapping | Original to generated via source map `generatedPositionFor` with bias fallback; no map: the position as is; unmapped line becomes 0 (`breakpoints.ts`, `source-maps.ts`). | Same. | planned: PR 2 |
+| v6 request | For each `setBreakpoints`: cache the breakpoints per source path; map them to the generated file; add the cached breakpoints of every other source that maps to the same generated file; sort by generated line; send request `setBreakpoints` with `args` `{path: <generated path, forward slashes, relative to generatedSourceRoot (or localRoot without maps)>, breakpoints: [lines]}` (columns are dropped, lines only); an empty list removes the cache entry (`src/breakpoints.ts`). | `breakpoints` module, same algorithm. Breakpoint requests run one at a time in arrival order (a queue per DAP connection and a lock in the session), so a later set never overtakes an earlier one on the way to the game. | done (PR 2) |
+| v6 response | Body `{breakpoints:[{verified}]}`; validated; the count must equal what was sent, else error; only the primary source's breakpoints are returned, `verified` from the game, unverified ones get the message "Breakpoint could not be set, source unknown to MC." (`breakpoints.ts`). | Same checks; errors become DAP error 1002 "Failed to set breakpoints for <path>." with the cause on `stderr` output; the delete-file request fails with 1002 "Failed to clear breakpoints for <path>.". | done (PR 2) |
+| Legacy (version below 6) | Fire-and-forget message per generated file, rebuilt from every cached source each time: v1.61.0 sends `{"type":"breakpoints","path":<generated>,"breakpoints":[{"line":N,"column":0}] or omitted to clear}` (flat; see "Message shapes by version"); the DAP response is an empty body (no `verified`) (`src/breakpoints-legacy.ts`). | Same messages. Because the game never confirms, the DAP response marks each requested breakpoint `verified: true` (a client needs the array); assumption, noted here. | done (PR 2) |
+| Handler choice | v6 handler when `supportsBreakpointsAsRequest`, else legacy (`session.ts`). | Same. | done (PR 2) |
+| Before connect | `setBreakpoints` before the handler exists throws. | DAP error response "Breakpoints handler not initialized."; the REPL reads no command before the handshake completes. | done (PR 2) |
+| Position mapping | Original to generated via source map `generatedPositionFor` with bias fallback; no map: the position as is; unmapped line becomes 0 (`breakpoints.ts`, `source-maps.ts`). | Same. | done (PR 2) |
 
 ### 1.6 Source maps
 
 | Feature | Extension behaviour (upstream file) | Beacon design | Status |
 |---|---|---|---|
-| External maps | All `*.map` under `sourceMapRoot`, recursive, read lazily on first use and cached (`src/source-maps.ts` `SourceMapCache`). | `sourcemap` module with its own VLQ decoding (or a small permissive crate, decided in PR 2). | planned: PR 2 |
-| Inline maps | When no `.map` exists under `sourceMapRoot`, load every `.js` there and decode the `//# sourceMappingURL=data:application/json;...base64,<data>` comment; `file` is set to the `.js` basename; a `.js` without the comment is an error (`source-maps.ts`, `session.ts` `checkSourceFilePaths`). | Same fallback. | planned: PR 2 |
-| `file` default | A map without `file` uses its own name without `.map` (`source-maps.ts`). | Same. | planned: PR 2 |
-| Generated path | `resolve(dirname(map), file)` made relative to `generatedSourceRoot` (default `sourceMapRoot`) and given to the game with forward slashes (`source-maps.ts`). | Same. | planned: PR 2 |
-| Absolute vs relative `sources` | Relative: resolved against the map's folder. Absolute: kept, and later lookups use the absolute path (`preferAbsolute`). Lookups are keyed by normalised absolute path (Windows drive letter upper-cased) (`source-maps.ts`, `src/utils.ts`). | Same, including the drive-letter rule. | planned: PR 2 |
-| Many sources, one file | Several originals may map to one generated file; the first map registered wins for generated-to-original lookups (`source-maps.ts`). | Same. | planned: PR 2 |
-| Bias fallback | Starts at least-upper-bound; if no result, tries greatest-lower-bound, and if that works it becomes the new default ("sticky"); both directions (`source-maps.ts`). | Same. | planned: PR 2 |
-| No source map | Original to generated: path relative to `localRoot`; except that a `.ts` file with no map (or no `sourceMapRoot`) is an error in v1.61.0: "Could not find source map for <file>. Did you forget to build or are you trying to debug a file from a different project?" (`source-maps.ts`). Generated to original: `resolve(localRoot, source)`. With `sourceMapRoot` set but no map for a file: generated path relative to `localRoot`, position as is; reverse lookup throws. | Same, including the `.ts` error (surfaced as the 1002 breakpoint error). | planned: PR 2 |
-| Load errors | Missing `sourceMapRoot`: "Failed to load source maps, invalid path sourceMapRoot"; other failures wrap the internal error (`source-maps.ts`). | Same messages as log lines. | planned: PR 2 |
-| Source path checks at connect | Only with a target. Logs roots; with `sourceMapRoot`: "Source maps enabled", looks for `.map` (else inline mode), for `.js` when inline (warn), for `.js` under `generatedSourceRoot` (warn). Without `sourceMapRoot`: "Source maps disabled", warns if no `.js` under `localRoot`, and warns if `.ts` files are present but no `sourceMapRoot` (`session.ts` `checkSourceFilePaths`). | Same checks and warnings. | planned: PR 2 |
-| Source-map file watcher | Watches `sourceMapRoot/**/*.{map,js}` (or the reload glob / `localRoot/**/*.js`, below); on any create, change or delete, after the delay, clears the source-map cache (`session.ts` `createSourceMapFileWatcher`). | `notify`-style watcher or polling (decided in PR 3; if a crate is added it must be permissive). Beacon already knows when a build rewrote the mirror. | planned: PR 3 |
+| External maps | All `*.map` under `sourceMapRoot`, recursive, read lazily on first use and cached (`src/source-maps.ts` `SourceMapCache`). | `sourcemap` module with its own VLQ decoding (no crate). | done (PR 2) |
+| Inline maps | When no `.map` exists under `sourceMapRoot`, load every `.js` there and decode the `//# sourceMappingURL=data:application/json;...base64,<data>` comment; `file` is set to the `.js` basename; a `.js` without the comment is an error (`source-maps.ts`, `session.ts` `checkSourceFilePaths`). | Same fallback. | done (PR 2) |
+| `file` default | A map without `file` uses its own name without `.map` (`source-maps.ts`). | Same. | done (PR 2) |
+| Generated path | `resolve(dirname(map), file)` made relative to `generatedSourceRoot` (default `sourceMapRoot`) and given to the game with forward slashes (`source-maps.ts`). | Same. | done (PR 2) |
+| Absolute vs relative `sources` | Relative: resolved against the map's folder. Absolute: kept, and later lookups use the absolute path (`preferAbsolute`). Lookups are keyed by normalised absolute path (Windows drive letter upper-cased) (`source-maps.ts`, `src/utils.ts`). | Same, including the drive-letter rule. | done (PR 2) |
+| Many sources, one file | Several originals may map to one generated file; the first map registered wins for generated-to-original lookups (`source-maps.ts`). | Same. | done (PR 2) |
+| Bias fallback | Starts at least-upper-bound; if no result, tries greatest-lower-bound, and if that works it becomes the new default ("sticky"); both directions (`source-maps.ts`). | Same. | done (PR 2) |
+| No source map | Original to generated: path relative to `localRoot`; except that a `.ts` file with no map (or no `sourceMapRoot`) is an error in v1.61.0: "Could not find source map for <file>. Did you forget to build or are you trying to debug a file from a different project?" (`source-maps.ts`). Generated to original: `resolve(localRoot, source)`. With `sourceMapRoot` set but no map for a file: generated path relative to `localRoot`, position as is; reverse lookup throws. | Same, including the `.ts` error (surfaced as the 1002 breakpoint error). | done (PR 2) |
+| Load errors | Missing `sourceMapRoot`: "Failed to load source maps, invalid path sourceMapRoot"; other failures wrap the internal error (`source-maps.ts`). | Same messages as log lines. | done (PR 2) |
+| Source path checks at connect | Only with a target. Logs roots; with `sourceMapRoot`: "Source maps enabled", looks for `.map` (else inline mode), for `.js` when inline (warn), for `.js` under `generatedSourceRoot` (warn). Without `sourceMapRoot`: "Source maps disabled", warns if no `.js` under `localRoot`, and warns if `.ts` files are present but no `sourceMapRoot` (`session.ts` `checkSourceFilePaths`). | Same checks and warnings. | done (PR 2) |
+| Source-map file watcher | Watches `sourceMapRoot/**/*.{map,js}` (or the reload glob / `localRoot/**/*.js`, below); on any create, change or delete, after the delay, clears the source-map cache (`session.ts` `createSourceMapFileWatcher`). | A `notify` watcher (the crate beacon-serve already uses) on `sourceMapRoot` for `.map` and `.js`; a change clears the base and module map caches before the next lookup. The reload glob and `localRoot` variants come with reload on change. | done (PR 2: `sourceMapRoot` watcher); planned: PR 3 (reload variants) |
 
 ### 1.7 Reload, commands, settings
 
@@ -151,9 +153,9 @@ can reject or answer with args); 8 new serialization (Cereal): several messages 
 | `reloadOnSourceChanges.delay` | Milliseconds, default 100, minimum 0; debounce: each change restarts the timer (`package.json`, `session.ts`). | `reloadDelayMs`, same default and debounce. | planned: PR 3 |
 | `reloadOnSourceChanges.globPattern` | Default empty. When set and reload is enabled: watch workspace-folder files matching the glob (first workspace folder). Else `sourceMapRoot/**/*.{map,js}`; else (reload on) `localRoot/**/*.js` (`session.ts`). | `reloadGlob`, relative to the project root. | planned: PR 3 |
 | `showDiagnosticViewOnConnect` | Setting, default false: opens the live diagnostics view when connected (`package.json`, `session.ts`). | App setting: open the Debugger screen's diagnostics tab on connect. | planned: PR 4 |
-| Command "Minecraft Reload" | `minecraft-debugger.minecraftReload`: sends the `reload` game command; keybinding `ctrl+shift+r` while debugging a js or ts editor. With no active session it shows an error (but still emits) (`package.json`, `src/extension.ts`). | DAP custom request `reload`; REPL `reload`; app button. No keybinding in Beacon (editors own that). | planned: PR 2 |
-| Command "Minecraft Run Command" | `minecraft-debugger.runMinecraftCommand`, enabled in debug mode: input box, error "No command provided." when empty, re-checks the session (`src/extension.ts`). | DAP custom request `runCommand` `{command}`; REPL `cmd <text>`; app input. Empty command is an error. | planned: PR 2 |
-| `minecraftCommand` message | Below version 5: `{"type":"minecraftCommand","command":"<text>","dimension_type":"overworld"}`. Versions 5 to 7: `{"type":"minecraftCommand","command":{"command":"<text>","dimension_type":"overworld"}}`. Version 8 and above: flat again, as below version 5 (`session.ts` `onRunMinecraftCommand`). | Same shapes; the command is refused when `supportsCommands` is false (version below 4). | planned: PR 2 |
+| Command "Minecraft Reload" | `minecraft-debugger.minecraftReload`: sends the `reload` game command; keybinding `ctrl+shift+r` while debugging a js or ts editor. With no active session it shows an error (but still emits) (`package.json`, `src/extension.ts`). | DAP custom request `reload`; REPL `reload`; app button. No keybinding in Beacon (editors own that). | done (PR 2) |
+| Command "Minecraft Run Command" | `minecraft-debugger.runMinecraftCommand`, enabled in debug mode: input box, error "No command provided." when empty, re-checks the session (`src/extension.ts`). | DAP custom request `runCommand` `{command}`; REPL `cmd <text>` or `/<text>`; app input. Empty command is an error ("No command provided."). | done (PR 2) |
+| `minecraftCommand` message | Below version 5: `{"type":"minecraftCommand","command":"<text>","dimension_type":"overworld"}`. Versions 5 to 7: `{"type":"minecraftCommand","command":{"command":"<text>","dimension_type":"overworld"}}`. Version 8 and above: flat again, as below version 5 (`session.ts` `onRunMinecraftCommand`). | Same shapes; the command is refused when `supportsCommands` is false (version below 4). | done (PR 2) |
 | Command "Show Live Stats" | `minecraft-debugger.liveDiagnostics`: opens the live diagnostics panel (`package.json`, `extension.ts`; the panel now also gets the event emitter and the extension's global state for tab activation). | App: Debugger screen, Diagnostics tab. REPL `stats` prints a summary. | planned: PR 3 (stats in crate and REPL), PR 4 (app) |
 | Command "Open Stats Replay" | `minecraft-debugger.replayDiagnostics`: file dialog filtered to `.mcstats`; error "No file selected."; opens a replay panel (`extension.ts`). | App: open file dialog; CLI `beacon debug replay <file> [--speed HZ]` (headless, prints stat updates); the app is the interactive replay UI; see 1.10. | planned: PR 3 (crate and REPL), PR 4 (app) |
 | Command `getPort` | `extension.minecraft-js.getPort`: input box for the port (`extension.ts`). | n/a: no prompts in DAP; `--port` in the CLI. | n/a (VS Code prompt) |
@@ -178,8 +180,8 @@ Upstream: `src/panels/home-view-provider.ts`, `webview-ui/src/home_panel/**`.
 
 | Feature | Extension behaviour (upstream file) | Beacon design | Status |
 |---|---|---|---|
-| Start | Message `{"type":"startProfiler","target_module_uuid":<target>}` at version 8 and above; below 8 `{"type":"startProfiler","profiler":{"target_module_uuid":<target>}}` (`session.ts` `onStartProfiler`). Needs version 5. | `startProfiler` DAP custom request, REPL `profiler start`. | planned: PR 3 |
-| Stop | Message `{"type":"stopProfiler","captures_path":<folder>,"target_module_uuid":<target>}` at version 8 and above; below 8 both fields sit under `profiler` (`session.ts` `onStopProfiler`). | `stopProfiler` `{capturesPath}`, REPL `profiler stop <dir>`. | planned: PR 3 |
+| Start | Message `{"type":"startProfiler","target_module_uuid":<target>}` at version 8 and above; below 8 `{"type":"startProfiler","profiler":{"target_module_uuid":<target>}}` (`session.ts` `onStartProfiler`). Needs version 5. | `startProfiler` DAP custom request (sends the message; needs version 5), REPL `profiler start` later. | done (PR 2: DAP message); planned: PR 3 (REPL, capture handling) |
+| Stop | Message `{"type":"stopProfiler","captures_path":<folder>,"target_module_uuid":<target>}` at version 8 and above; below 8 both fields sit under `profiler` (`session.ts` `onStopProfiler`). | `stopProfiler` `{capturesPath}` DAP custom request (sends the message), REPL `profiler stop <dir>` later. | done (PR 2: DAP message); planned: PR 3 (REPL, capture handling) |
 | `ProfilerCapture` event | `capture_base_path`, `capture_data` (base64 of a cpuprofile JSON) (`session.ts` `handleProfilerCapture`). | `profiler` module. | planned: PR 3 |
 | JS capture file | Writes the decoded data to `<capture_base_path>/Capture_<ISO time with ":" as "-">_JS.cpuprofile`; failures notify "Failed to write to temp file" (`session.ts` `writeProfilerCaptureToFile`). | Same file name. | planned: PR 3 |
 | TS capture file | Parses the JSON; for each entry of `$vscode.locations` (`callFrame`, `locations[0]`) maps `callFrame.url` at `lineNumber - 1`, `columnNumber` through source maps (module maps by `url`); rewrites `callFrame` and `locations[0]` (line, column, `source.path`, `source.name` = last path segment split on backslash); then every node whose `callFrame.functionName` matches a rewritten one (keyed by name, last wins) gets that frame. If nothing was rewritten, no TS file. Writes `Capture_<time>_TS.cpuprofile` (`src/profiler-utils.ts`). | Same output. A capture without `$vscode.locations` yields only the JS file (upstream would throw on it). The name-collision behaviour is kept for output parity. | planned: PR 3 |
@@ -248,31 +250,42 @@ custom diagnostics (`@minecraft/debug-utilities` `DiagnosticsManager`, `README.m
 | BDS other properties | `script-debugger-auto-attach=listen`, `script-debugger-auto-attach-timeout`, `script-debugger-listen-address`, `script-debugger-passcode` (verified against BDS 1.26.52.3, ARCHITECTURE 14.4). Not in the extension README. | Documented in ARCHITECTURE 14.4; the passcode ties to the handshake above. | planned: docs in PR 1 (already in 14.4) |
 | Game command: connect | `/script debugger connect` (the README shows the bare form; the game answers "Debugger connected to host") (`README.md`). | Used with `beacon debug attach --mode listen`. | planned: docs in PR 1 |
 | Game command: listen | `/script debugger listen <port>` on a BDS console; answer "Debugger listening" (`README.md`). | Used with `--mode connect`. | planned: docs in PR 1 |
-| Default port | 19144 (`README.md`, `package.json`). | Default for both modes. | planned: PR 2 |
-| Source layout guidance | Open the pack's folder; `localRoot` points at the folder holding the pack's scripts; TypeScript projects set `sourceMapRoot` and `generatedSourceRoot` (`README.md`). | The debug mirror makes this automatic (ARCHITECTURE 14.4). | planned: PR 2 |
+| Default port | 19144 (`README.md`, `package.json`). | Default for both modes. | done (PR 2) |
+| Source layout guidance | Open the pack's folder; `localRoot` points at the folder holding the pack's scripts; TypeScript projects set `sourceMapRoot` and `generatedSourceRoot` (`README.md`). | The debug mirror makes this automatic (ARCHITECTURE 14.4). | done (PR 2) |
 | Release and CI | Semantic release, vitest, eslint (`package.json`, `release.config.js`). | n/a. | n/a (upstream packaging) |
 | Telemetry | None found in the sources read. | None (ARCHITECTURE 1). | n/a |
 
 ## 2. Beacon design
 
-**Crate.** New crate `beacon-debugger`: std threads, `serde_json`, no
-async runtime. It depends on `beacon-engine` only for project resolution (the debug mirror and
-the lockfile); there is no network code in the engine. Modules:
+**Crate.** `crates/debugger` (`beacon-debugger`): std threads, `serde_json`, `notify` (the
+source-map watcher, as in beacon-serve), no async runtime. It depends on `beacon-engine` only
+for project resolution (the debug mirror and the lockfile, `crates/engine/src/debug.rs`
+`resolve`); there is no network code in the engine. Modules (`crates/debugger/src`):
 
-- `wire`: framing (1.2).
-- `protocol` / `session`: the handshake, requests and events, protocol versions 1 to 11 and their message shapes, debugger requests, capabilities, thread tracking.
-- `breakpoints`: v6 request handler and the legacy handler (1.5).
-- `sourcemap`: loading, lookups, bias fallback, inline maps (1.6).
-- `dap`: the DAP server (Content-Length framing over stdio or TCP).
-- `stats`: the `StatEvent2` model, aggregation, the diagnostics descriptor model and script resolver, table search, CSV writer, `.mcstats` read and write, the replay clock.
-- `profiler`: capture writing and TS mapping (1.9).
-- A mock game used by tests: a scripted wire endpoint (listen or connect) that plays a
-  recorded conversation.
+- `wire.rs`: framing (1.2).
+- `protocol.rs`: typed messages, protocol versions 1 to 11 and their message shapes, capabilities.
+- `session.rs`: connection, handshake, requests and events, debugger requests, diagnostics
+  schema and activation, thread tracking, stack mapping, print rewriting, the source-map
+  watcher. One `Session` is one attach.
+- `config.rs`: the attach configuration (upstream fields plus `project`, `beaconTarget`,
+  `beaconOutput`, `listenAddress`).
+- `breakpoints.rs`: v6 request handler and the legacy handler (1.5).
+- `sourcemap.rs`: loading, lookups, bias fallback, inline maps (1.6).
+- `dap.rs`: the DAP server (Content-Length framing over stdio or TCP).
+- `repl.rs`: the terminal front end.
+- `mock.rs` (feature `mock`) and `crates/debugger/examples/mock_game.rs`: a scriptable game
+  endpoint (listen or connect) for tests and manual runs.
+- Later (PR 3): `stats` (the `StatEvent2` model, aggregation, the diagnostics descriptor model
+  and script resolver, table search, CSV writer, `.mcstats` read and write, the replay clock)
+  and `profiler` (capture writing and TS mapping, 1.9).
 
 **CLI.** `beacon debug dap` is a stdio DAP adapter for Zed, Neovim, JetBrains, VS Code, Helix and
 any other DAP client. `beacon debug dap --port N` is a TCP DAP server, bound to loopback.
-`beacon debug attach` is a terminal REPL: breakpoints, stepping, stack, scopes and variables,
-evaluate, game commands, reload, exceptions toggle, profiler, stats summary.
+`beacon debug attach` is a terminal REPL (`help` lists the commands): `b` / `d` / `bl`
+breakpoints, `c`, `n`, `s`, `o`, `p`, `threads`, `bt`, `f`, `scopes`, `v`, `e`, `cmd` or
+`/<command>`, `reload`, `exc on|off`, `request <name> [json]`, `wait [seconds]` (for scripts on
+a pipe), `q`. Profiler and stats commands come in PR 3. Every game-sourced string it prints has
+control characters escaped (`\x1b` and so on), so game text cannot drive the terminal.
 `beacon debug replay <file> [--speed HZ]` plays a `.mcstats` file headless and prints stat
 updates (lands in PR 3). The existing
 `beacon debug-config` stays.
@@ -294,11 +307,23 @@ the REPL prompts on its TTY instead.
 - A missing `port` defaults to 19144 only when resolved from a Beacon project; otherwise it is error 1001, as upstream. The CLI `--port` defaults to 19144.
 - Legacy (version below 6) breakpoint responses report `verified: true` because the game never
   answers.
+- DAP error responses where upstream sends none (game errors, `launch`, unknown requests,
+  `breakpointsClearedFromFileDelete` without a path); a `pathFormat` other than `path` is
+  rejected, a missing one accepted.
+- Messages sent with no connection fail the caller instead of vanishing; a write blocked for 30 s
+  ends the session.
+- `PrintEvent` rewriting replaces each match in place (upstream's string replace mangles a
+  location that appears twice).
+- The notice "Session terminated, ..." is sent before the DAP `terminated` event.
+- Game notifications are DAP `output` events with category `important`.
+- Game requests carry the session's own `request_seq`, not the DAP seq.
 - The replay clock does not stall on a tick gap.
 - A profiler capture without `$vscode.locations` produces only the JS file instead of failing.
 
 **VS Code commands** map to DAP custom requests (`runCommand`, `reload`, `startProfiler`,
-`stopProfiler`) and REPL commands.
+`stopProfiler`, `debugger-request` / `debuggerRequest`, `diagnosticsSchema`,
+`setDiagnosticsActive`, `syncDiagnosticsTabs`, `breakpointsClearedFromFileDelete`) and REPL
+commands; the DAP custom event `diagnosticsSchema` carries the descriptors.
 
 **UI.** The maintainer chose a Debugger screen in the existing desktop app (`apps/desktop`,
 Tauri and React) for the home panel features, the live diagnostics charts, `.mcstats` replay
@@ -308,27 +333,30 @@ Code is needed anywhere.
 **Testing.**
 
 - A mock game endpoint in the crate (scripted wire messages) covers handshake variants,
-  breakpoints, stepping, prints, stats, captures and failures.
-- The official adapter (the `c54af36` build already used by the VS Code e2e, which speaks protocol 11) is run
-  against the mock as an oracle for the mock: the same scripted game must drive both adapters to
-  the same DAP-visible results.
-- The existing BDS e2e harness (`integrations/vscode/test/e2e/run.mjs`) is pointed at
-  `beacon debug dap` on Windows CI.
+  breakpoints, stepping, prints, debugger requests, diagnostics messages and failures
+  (`crates/debugger/tests`, `crates/cli/tests/debug.rs`).
+- The official adapter, built from the v1.61.0 release by
+  `integrations/vscode/test/e2e/build-adapter.mjs`, is run against the mock as an oracle for the
+  mock (`integrations/vscode/test/e2e/oracle-mock.mjs`): the same scripted game must drive both
+  adapters to the same DAP-visible results and the same game messages.
+- The existing BDS e2e harness (`integrations/vscode/test/e2e/run.mjs`) runs a second time with
+  `ADAPTER=beacon` against `beacon debug dap --port 0` on Windows CI
+  (`.github/workflows/vscode-e2e.yml`, step "Debugger e2e (beacon adapter)").
 
 **PR plan.**
 
 | PR | Content |
 |---|---|
 | 1 | This document and the design in ARCHITECTURE 6.6 and 14.8. Docs only. |
-| 2 | Protocol 1 to 11 plumbing (version-dependent message shapes, debugger requests, `SchemaEvent` parsing, `diagnostics-set-active`), session, source maps, DAP server, REPL, log output, commands and reload requests. |
-| 3 | Profiler, reload on source change (and the source-map watcher), stats (aggregation, descriptor model, script diagnostics resolver, table search, CSV) and replay in the crate and the REPL, and `beacon debug replay <file> [--speed HZ]`. |
+| 2 (done) | Protocol 1 to 11 plumbing (version-dependent message shapes, debugger requests, `SchemaEvent` parsing, `diagnostics-set-active`), session, source maps, DAP server, REPL, log output, commands and reload requests, the source-map watcher. |
+| 3 | Profiler, reload on source change, stats (aggregation, descriptor model, script diagnostics resolver, table search, CSV) and replay in the crate and the REPL, and `beacon debug replay <file> [--speed HZ]`. |
 | 4 | Desktop Debugger screen (home panel, tabs and dynamic views, Entity Systems and CPU profiler views, charts, grouped tables, CSV dialog). |
 
 ## 3. In-game test (Windows)
 
 A person tests with a real game on Windows, Bedrock or Education. Port 19144 is used
-throughout. A dev build with the debug mirror is needed (`beacon dev` or `beacon watch` on a
-`dev` target); the commands below show the planned shapes and are final in PR 2.
+throughout. A dev build with the debug mirror is needed (`beacon build` or `beacon watch` on a
+`dev` target). The commands below are the PR 2 ones.
 
 **Once per machine (Store editions).** Microsoft Store apps are blocked from connecting to
 `localhost` until exempted. From a command prompt:
@@ -346,18 +374,18 @@ with `--listen-address 0.0.0.0` and open the port in the firewall.
 
 1. Start the game, open a world with the scripting pack (it must contain the dev build).
 2. In the project folder: `beacon debug attach --mode listen --port 19144 --target dev` (or add
-   `beaconTarget` to a DAP attach). Beacon prints "Listening on 127.0.0.1:19144".
+   `beaconTarget` to a DAP attach). Beacon prints "listening on 127.0.0.1:19144".
 3. In the game chat: `/script debugger connect`. Expect "Debugger connected to host" in the
    game, "Success! Debugger is now connected." in Beacon, and the protocol version printed.
-4. Set a breakpoint in a `.ts` file on a line run by an event (REPL `break src/main.ts:12`, or
-   in the editor), trigger it in game. Check:
+4. Set a breakpoint in a `.ts` file on a line run by an event (REPL `b src/main.ts:12`, or
+   in the editor), then `c` to let the game run, and trigger it in game. Check:
    - the stop shows the TS file and line, not the bundle;
-   - `stack`, scopes and variables show names and types; `eval` of a watch expression works;
-   - `next`, `step`, `out` and `continue` behave; a breakpoint on a line with no code reports
+   - `bt`, `scopes` and `v <ref>` show names and types; `e <expr>` works;
+   - `n`, `s`, `o` and `c` behave; a breakpoint on a line with no code reports
      unverified;
    - `reload` and `cmd say hello` reach the game (version 4 or above);
    - a `console.log` or `world.sendMessage` print shows a `(src/file.ts:N)` location.
-5. Disconnect (`quit` / editor stop) and confirm the game keeps running without the debugger.
+5. Disconnect (`q` / editor stop) and confirm the game keeps running without the debugger.
 
 **B. Dedicated server (`connect` mode).**
 
@@ -375,8 +403,8 @@ exact arguments from `/help script` on your build.
 
 **What to check besides stepping.**
 
-- With two script packs in the world and no `targetModuleUuid`, the session lists both names and
-  UUIDs and asks for one (REPL numbered choice).
+- With two script packs in the world and no `targetModuleUuid` (and no `--target`), the
+  session lists both names and UUIDs and asks for one (REPL numbered choice).
 - With a wrong passcode the game refuses and Beacon says so.
 - Killing the game ends the Beacon session with a reason, no hang.
 - Windows firewall: the first `listen` on a non-loopback address prompts; allow private

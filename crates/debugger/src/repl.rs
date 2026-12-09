@@ -41,9 +41,32 @@ commands:
 /// Shared output: the printer thread and the command loop write to the same stream.
 pub type Out = Arc<Mutex<Box<dyn Write + Send>>>;
 
+/// Escapes the control characters of text that may come from the game (prints, variables,
+/// frame and plugin names, ...): C0 except `\n` and `\t`, DEL and C1 become `\xNN`, so game
+/// text cannot move the cursor, clear the screen or set the window title. Always applied, not
+/// only on a TTY: logs are read in terminals too.
+pub fn escape_controls(text: &str) -> std::borrow::Cow<'_, str> {
+    let bad = |c: char| {
+        (c < ' ' && c != '\n' && c != '\t') || c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c)
+    };
+    if !text.chars().any(bad) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        if bad(c) {
+            out.push_str(&format!("\\x{:02x}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out.into()
+}
+
+/// Every line the REPL prints goes through here (and through [`escape_controls`]).
 fn say(out: &Out, text: &str) {
     let mut w = out.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = writeln!(w, "{text}");
+    let _ = writeln!(w, "{}", escape_controls(text));
     let _ = w.flush();
 }
 
@@ -128,7 +151,8 @@ impl Frontend for ReplFrontend {
         }
         eprintln!("Choose the add-on to debug:");
         for (i, p) in plugins.iter().enumerate() {
-            eprintln!("  {}: {} ({})", i + 1, p.name, p.module_uuid);
+            let line = format!("  {}: {} ({})", i + 1, p.name, p.module_uuid);
+            eprintln!("{}", escape_controls(&line));
         }
         let pick = self.ask("Number: ").and_then(|n| n.parse::<usize>().ok());
         Ok(pick
@@ -186,7 +210,7 @@ fn printer(rx: mpsc::Receiver<Option<Event>>, session: Session, shared: Shared, 
             }
             Event::Output { text, level } => {
                 let mut w = out.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = write!(w, "{}{text}", level_prefix(level));
+                let _ = write!(w, "{}{}", level_prefix(level), escape_controls(&text));
                 let _ = w.flush();
                 last_output = Some(text);
             }
@@ -582,6 +606,41 @@ mod tests {
             tty: true,
             input: input(text),
         }
+    }
+
+    #[test]
+    fn game_text_cannot_drive_the_terminal() {
+        assert_eq!(escape_controls("plain\ttext\n"), "plain\ttext\n");
+        assert_eq!(escape_controls("\u{1b}[2Jgone"), "\\x1b[2Jgone");
+        // OSC 0 (window title) ended by BEL, and one ended by ST
+        assert_eq!(
+            escape_controls("\u{1b}]0;pwned\u{7}x"),
+            "\\x1b]0;pwned\\x07x"
+        );
+        assert_eq!(
+            escape_controls("\u{1b}]8;;http://e\u{1b}\\"),
+            "\\x1b]8;;http://e\\x1b\\"
+        );
+        assert_eq!(
+            escape_controls("a\rb\u{7f}\u{9b}c\u{a0}"),
+            "a\\x0db\\x7f\\x9bc\u{a0}"
+        );
+        // the printer path: an Output event and a notification
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        struct W(Arc<Mutex<Vec<u8>>>);
+        impl Write for W {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let out: Out = Arc::new(Mutex::new(Box::new(W(buf.clone()))));
+        say(&out, "name \u{1b}[2J");
+        let text = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert_eq!(text, "name \\x1b[2J\n");
     }
 
     #[test]
