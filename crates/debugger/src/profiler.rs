@@ -253,7 +253,11 @@ mod tests {
     use serde_json::json;
 
     fn fixture_dir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sourcemap/esbuild")
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("sourcemap")
+            .join("esbuild")
     }
 
     fn maps() -> SourceMaps {
@@ -291,7 +295,8 @@ mod tests {
         let changed = inject_source_map(&mut p, |url, l, c| lookup_with(&mut m, url, l, c));
         assert!(changed);
         let main_ts = fixture_dir()
-            .join("src/main.ts")
+            .join("src")
+            .join("main.ts")
             .to_string_lossy()
             .into_owned();
         let loc = &p["$vscode"]["locations"][0];
