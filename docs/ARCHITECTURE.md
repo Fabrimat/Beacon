@@ -26,7 +26,8 @@ migration path from those tools.
 - Multi-pack output: one project can emit N behavior/resource packs into one `.mcaddon`
   (or `.mcworld` / `.mctemplate`).
 - Bedrock and Education Edition as first-class targets from the same project.
-- Native compatibility with Mojang's minecraft-debugger.
+- Native compatibility with Mojang's minecraft-debugger: interop with the official extension
+  (6.6), and a standalone debugger post-alpha ([debugger-parity.md](debugger-parity.md)).
 
 **Hard constraints**
 
@@ -47,7 +48,8 @@ migration path from those tools.
 - Java Edition.
 - A general-purpose IDE, and reimplementing TypeScript language features (editors already have them).
 - Everything in [BACKLOG.md](BACKLOG.md) (graph authoring, agent observability panel, game
-  capture, cinematic editor, game inspector, native debug bridge, evals, Blockbench/Snowstorm).
+  capture, cinematic editor, game inspector, evals, Blockbench/Snowstorm). The native script
+  debugger (B6) left this list: it is in progress post-alpha (6.6, 14.8).
 
 ---
 
@@ -632,6 +634,7 @@ Tauri 2 shell + the React UI (Monaco, three.js previews). Primary entry point at
 | `add <kind>`, `migrate`, `rename-output`, `plugin update` | 3 |
 | `serve`, `api`, `dev`, `symbols`, `schema` | 4 |
 | `test`, `doctor`, `setup` | 5 |
+| `debug dap [--port N]`, `debug attach`, `debug replay <file> [--speed HZ]` | post-alpha (6.6, 14.8) |
 
 Every command supports `--json`. Non-interactive without a TTY; `--yes` and `--trust` where
 confirmation exists; stable exit codes. JSON outputs other tools depend on (`--help --json`,
@@ -658,20 +661,35 @@ Thin: LSP client, build/watch/dev commands, trust prompt, previews (webviews reu
 app's React components), content log channel, debugger interop (6.6). Marketplace + Open VSX.
 Before the LSP exists, a problem-matcher snippet gives in-editor errors from `beacon watch --json`.
 
-### 6.6 Script debugging: interop with Mojang's minecraft-debugger
+### 6.6 Script debugging: interop and standalone debugger
 
 Upstream: [Mojang/minecraft-debugger](https://github.com/Mojang/minecraft-debugger), MIT,
 actively maintained. A VS Code extension bridging DAP to Minecraft's script debugger over TCP
-(default port 19144). Protocol details (`listen`/`connect` roles, wire framing,
-`ProtocolVersion` negotiation, exact `launch.json` field names) are **unverified** and must be
-checked against the upstream repo before implementation.
+(default port 19144). The wire protocol (framing, `ProtocolVersion` 1 to 11, handshake, debugger
+requests, native diagnostics descriptors) and the `launch.json` fields are **verified** against
+the released extension `v1.61.0` (`ac0b5899`, 2026-11-10; upstream `main` was rewound, so the
+release tag is the reference) and recorded feature by feature in
+[debugger-parity.md](debugger-parity.md).
 
 - **Interop**: correct sourcemaps; `launch.json` generated **per output** with the source-map
   roots and `targetModuleUuid` from the lockfile (dev UUID for dev builds). The VS Code
   extension configures the official debugger instead of duplicating it.
-- Native bridge: backlog.
-- Fork policy: port, do not hard-fork; keep Microsoft's copyright header and MIT notice
-  (`NOTICE`); fixes go upstream first; no "Minecraft"/"Mojang" marks in Beacon names.
+- **Standalone debugger (post-alpha, in progress)**: Beacon also speaks the wire protocol
+  itself, so no VS Code is needed. A new crate `beacon-debugger` (std
+  threads, `serde_json`; it uses `beacon-engine` only for project resolution, no network code
+  in the engine) implements the handshake, requests, breakpoints (v6 and legacy), source maps,
+  a DAP server, stats with `.mcstats` replay, and the profiler. `beacon debug dap` is a stdio DAP
+  adapter for any DAP client (Zed, Neovim, JetBrains, VS Code, Helix); `beacon debug dap
+  --port N` serves DAP on loopback TCP; `beacon debug attach` is a terminal REPL; `beacon debug replay <file> [--speed HZ]` plays a `.mcstats` file headless and prints stat updates. An attach
+  may pass `beaconTarget` / `beaconOutput` (+ `project`) instead of roots, resolved from the
+  debug mirror and the lockfile. Without VS Code prompts, the target comes from
+  `targetModuleUuid` / `beaconTarget` or the single plugin, else the session ends listing the
+  plugins; the passcode comes from config. Listen mode binds `127.0.0.1` by default
+  (upstream: all interfaces); `listenAddress` opts in. The desktop app gets a Debugger screen
+  (home panel features, live diagnostics, replay, profiler). Plan in 14.8.
+- Fork policy: Beacon reimplements the protocol from reading the source and copies no code, so
+  no MIT notice is needed; if code is ever ported, keep Microsoft's copyright header and MIT
+  notice (`NOTICE`); fixes go upstream first; no "Minecraft"/"Mojang" marks in Beacon names.
 
 ---
 
@@ -892,6 +910,7 @@ beacon/
     engine/          config, vfs, graph, cache, routing, registries, symbols, trust, package, emit
     jshost/          JS host trait + QuickJS impl, host functions, module loader
     serve/           daemon: LSP + MCP + event stream, stdio shim
+    debugger/        (post-alpha) script debugger: wire, protocol/session, breakpoints, sourcemap, dap, stats, profiler
     cli/
   packages/          (TypeScript)
     runtime-api/     generator/content API (generate(), entity(), block(), assets(), ...)
@@ -989,7 +1008,9 @@ spike has real numbers.
 ## 13. Third-party licensing checklist
 
 - [ ] Code ported from Mojang/minecraft-debugger (MIT, (c) Microsoft): keep headers, add to
-      `NOTICE`; check `webview-ui` dependency licenses before reusing UI.
+      `NOTICE`; check `webview-ui` dependency licenses before reusing UI. The standalone
+      debugger (6.6, 14.8) reimplements the protocol from reading the source and copies no code
+      or test fixtures, so no notice is needed unless that changes.
 - [ ] Check whether upstream minecraft-debugger contributions require a Microsoft CLA.
 - [x] Schemas: Mojang/bedrock-schemas, MIT (c) Microsoft. Keep copyright + license text in
       `NOTICE` / `THIRD_PARTY`.
@@ -1244,7 +1265,8 @@ shim, LSP, MCP tool table), `crates/api/` (API index builder), diagnostic codes
   `launch.json` entries carry only `beaconOutput` / `beaconTarget`, and the VS Code extension
   resolves them at launch (a debug configuration provider for `minecraft-js`);
   `beacon debug-config --json` prints the resolved config for other editors. Beacon never
-  speaks the wire protocol (backlog B6).
+  speaks the wire protocol (superseded post-alpha: see 6.6 and
+  [debugger-parity.md](debugger-parity.md)).
 - **VS Code extension** lives in `integrations/vscode/` (next to `integrations/claude-code`;
   10 said `apps/vscode`). It launches `beacon serve --stdio --lsp` from PATH (or a setting),
   and contributes the LSP client, a trust prompt (`beacon trust --yes`), build/watch/deploy
@@ -1601,6 +1623,23 @@ artifacts (e.g. a world without one optional feature) from `config.json` alone.
   removes it. Not enabled yet (it changes content hashes of existing projects).
 - Fixture `fixtures/variants` (script, function, sound and world; one `lite` variant on an
   `mcaddon`, `mcworld` and `mctemplate` target); tests in `crates/engine/tests/g1_variants.rs`.
+
+### 14.8 Standalone debugger (post-alpha, in progress)
+
+[BACKLOG B6](BACKLOG.md). Beacon becomes a standalone script debugger with parity with the
+official VS Code extension; design in 6.6, feature inventory in
+[debugger-parity.md](debugger-parity.md). Nothing below is built yet.
+
+| PR | Content |
+|---|---|
+| 1 | Parity matrix and design docs. |
+| 2 | `beacon-debugger` crate: wire, protocol and session, source maps, DAP (`beacon debug dap`), REPL (`beacon debug attach`), log output, command and reload requests, protocol 1 to 11 plumbing (debugger requests, `SchemaEvent` parsing, set-active). |
+| 3 | Profiler, reload on source change, stats (descriptor model, aggregation, CSV) and `.mcstats` replay in the crate and the REPL, plus `beacon debug replay <file> [--speed HZ]`. |
+| 4 | Desktop Debugger screen (home panel features, live diagnostics, replay, profiler). |
+
+Testing: a mock game endpoint in the crate; the official adapter as an oracle for the mock; the
+BDS e2e (`integrations/vscode/test/e2e/run.mjs`) pointed at `beacon debug dap` on Windows CI;
+a manual in-game test on Bedrock and Education (parity doc, section 3).
 
 ---
 
