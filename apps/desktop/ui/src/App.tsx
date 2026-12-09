@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import type { ProjectSummary } from "./api";
 import { About } from "./screens/About";
+import { Debug } from "./screens/Debug";
 import { Home } from "./screens/Home";
 import { Play } from "./screens/Play";
 import { Settings } from "./screens/Settings";
 import { SETUP_DONE, Setup } from "./screens/Setup";
 
-const ROUTES = ["home", "play", "settings", "setup", "about"] as const;
+const ROUTES = ["home", "play", "debug", "settings", "setup", "about"] as const;
 type Route = (typeof ROUTES)[number];
 
 // first launch (no explicit route, wizard never finished) opens the wizard
@@ -37,9 +38,10 @@ export function App() {
         ))}
         {project && <p className="current">{project.name}</p>}
       </nav>
-      <main>
+      <main className={route === "debug" ? "wide" : undefined}>
         {route === "home" && <Home project={project} onProject={setProject} />}
         {route === "play" && <Play project={project} onProject={setProject} />}
+        {route === "debug" && <Debug project={project} />}
         {route === "settings" && <Settings project={project} />}
         {route === "setup" && <Setup onDone={() => (location.hash = "#home")} />}
         {route === "about" && <About />}

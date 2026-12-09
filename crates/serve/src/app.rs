@@ -31,10 +31,16 @@ use std::path::{Path, PathBuf};
 
 // one file per wave brief, so parallel briefs never share a file
 pub mod client;
+mod debugger;
 mod play;
 mod settings;
 mod setup;
 mod updater;
+
+pub use debugger::{
+    AttachRequest, CaptureFile, CaptureList, DebugOpenReplay, DebugRequestResult, DebugState,
+    DebugStatus, Emit, MatrixExport, TrendRowIn,
+};
 
 /// Tauri command names (the `generate_handler!` list and the capability allowlist).
 pub const COMMANDS: &[&str] = &[
@@ -55,6 +61,26 @@ pub const COMMANDS: &[&str] = &[
     "update_check",
     "update_install",
     "update_rollback",
+    "debug_status",
+    "debug_attach",
+    "debug_disconnect",
+    "debug_command",
+    "debug_reload",
+    "debug_prompt_answer",
+    "debug_request",
+    "debug_tabs",
+    "debug_tabs_sync",
+    "debug_tab_active",
+    "debug_profiler_start",
+    "debug_profiler_stop",
+    "debug_captures",
+    "debug_capture_delete",
+    "debug_export_csv",
+    "debug_export_trends",
+    "debug_export_matrix",
+    "debug_replay_open",
+    "debug_replay_control",
+    "debug_replay_close",
 ];
 
 /// Events pushed to the webview (`app.emit`).
@@ -65,6 +91,21 @@ pub mod events {
     pub const CONTENT_LOG: &str = "beacon://content-log";
     /// Payload: [`super::Progress`] (play, setup, test, update).
     pub const PROGRESS: &str = "beacon://progress";
+    /// Payload: [`super::DebugStatus`] (the live session changed state).
+    pub const DEBUG_STATUS: &str = "beacon://debug-status";
+    /// Payload: `{kind: "output" | "notification", level, text}` (sanitized game output).
+    pub const DEBUG_OUTPUT: &str = "beacon://debug-output";
+    /// Payload: `{view, events: [statistic update]}`, batched about every 16 ms.
+    pub const DEBUG_STATS: &str = "beacon://debug-stats";
+    /// Payload: `{view, tabs}` (the merged diagnostics tabs after a `SchemaEvent`).
+    pub const DEBUG_SCHEMA: &str = "beacon://debug-schema";
+    /// Payload: `{jsPath, tsPath}` (a profiler capture was written).
+    pub const DEBUG_PROFILER: &str = "beacon://debug-profiler";
+    /// Payload: `{view, kind: "speed" | "paused" | "stopped" | "notice", value}`.
+    pub const DEBUG_REPLAY: &str = "beacon://debug-replay";
+    /// Payload: `{id, kind: "passcode" | "target" | "closed", plugins}`; answer with
+    /// `debug_prompt_answer`.
+    pub const DEBUG_PROMPT: &str = "beacon://debug-prompt";
 }
 
 /// Error crossing IPC: a diagnostic code id (`BCN0050`) and its message.
@@ -298,11 +339,16 @@ fn has_code(root: &Path) -> bool {
 pub struct AppCore {
     /// The bundled `beacon` binary (sidecar): daemon command, `setup`, `test`.
     pub beacon_exe: PathBuf,
+    /// The Debug screen's session and replays: nothing runs until one is opened.
+    debug: debugger::DebugHost,
 }
 
 impl AppCore {
     pub fn new(beacon_exe: PathBuf) -> AppCore {
-        AppCore { beacon_exe }
+        AppCore {
+            beacon_exe,
+            debug: debugger::DebugHost::default(),
+        }
     }
 
     pub fn app_info(&self) -> AppInfo {

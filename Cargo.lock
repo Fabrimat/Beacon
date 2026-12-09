@@ -241,6 +241,7 @@ name = "beacon-serve"
 version = "0.0.0"
 dependencies = [
  "beacon-bundler",
+ "beacon-debugger",
  "beacon-engine",
  "beacon-fetch",
  "blake3",

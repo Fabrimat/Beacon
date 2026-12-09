@@ -16,11 +16,13 @@
 mod smoke;
 
 use beacon_serve::app::{
-    AppCore, AppError, AppInfo, AppResult, PlayReport, ProjectSummary, SettingsDoc, SettingsFile,
-    TrustPrompt, TrustState,
+    AppCore, AppError, AppInfo, AppResult, AttachRequest, CaptureList, DebugOpenReplay,
+    DebugRequestResult, DebugStatus, Emit, MatrixExport, PlayReport, ProjectSummary, SettingsDoc,
+    SettingsFile, TrendRowIn, TrustPrompt, TrustState,
 };
 use beacon_serve::update::Decision;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -177,6 +179,162 @@ fn update_rollback(core: State<AppCore>) -> AppResult<()> {
     guard(|| core.update_rollback())
 }
 
+/// Events of the Debug screen go out through the app handle (`beacon_serve::app::events`).
+fn emitter(app: &tauri::AppHandle) -> Emit {
+    let app = app.clone();
+    Arc::new(move |name, payload| {
+        let _ = app.emit(name, payload);
+    })
+}
+
+#[tauri::command(async)]
+fn debug_status(core: State<AppCore>) -> DebugStatus {
+    core.debug_status()
+}
+
+#[tauri::command(async)]
+fn debug_attach(
+    app: tauri::AppHandle,
+    core: State<AppCore>,
+    request: AttachRequest,
+) -> AppResult<DebugStatus> {
+    guard(|| core.debug_attach(request, emitter(&app)))
+}
+
+#[tauri::command(async)]
+fn debug_disconnect(core: State<AppCore>) -> AppResult<DebugStatus> {
+    guard(|| Ok(core.debug_disconnect()))
+}
+
+#[tauri::command(async)]
+fn debug_command(core: State<AppCore>, command: String) -> AppResult<()> {
+    guard(|| core.debug_command(&command))
+}
+
+#[tauri::command(async)]
+fn debug_reload(core: State<AppCore>) -> AppResult<()> {
+    guard(|| core.debug_reload())
+}
+
+#[tauri::command]
+fn debug_prompt_answer(core: State<AppCore>, id: u64, answer: Option<String>) -> AppResult<()> {
+    guard(|| core.debug_prompt_answer(id, answer))
+}
+
+#[tauri::command(async)]
+fn debug_request(
+    core: State<AppCore>,
+    request: String,
+    args: Option<Value>,
+) -> AppResult<DebugRequestResult> {
+    guard(|| core.debug_request(&request, args))
+}
+
+#[tauri::command]
+fn debug_tabs(core: State<AppCore>, view: String) -> AppResult<Vec<Value>> {
+    guard(|| core.debug_tabs(&view))
+}
+
+#[tauri::command(async)]
+fn debug_tabs_sync(core: State<AppCore>, states: BTreeMap<String, bool>) -> AppResult<()> {
+    guard(|| core.debug_tabs_sync(states))
+}
+
+#[tauri::command(async)]
+fn debug_tab_active(core: State<AppCore>, tab: String, active: bool) -> AppResult<()> {
+    guard(|| core.debug_tab_active(&tab, active))
+}
+
+#[tauri::command(async)]
+fn debug_profiler_start(core: State<AppCore>) -> AppResult<()> {
+    guard(|| core.debug_profiler_start())
+}
+
+#[tauri::command(async)]
+fn debug_profiler_stop(
+    core: State<AppCore>,
+    root: Option<PathBuf>,
+    dir: Option<String>,
+) -> AppResult<String> {
+    guard(|| core.debug_profiler_stop(root, dir))
+}
+
+#[tauri::command(async)]
+fn debug_captures(
+    core: State<AppCore>,
+    root: Option<PathBuf>,
+    dir: Option<String>,
+) -> AppResult<CaptureList> {
+    guard(|| core.debug_captures(root, dir))
+}
+
+#[tauri::command(async)]
+fn debug_capture_delete(
+    core: State<AppCore>,
+    root: Option<PathBuf>,
+    dir: Option<String>,
+    name: String,
+) -> AppResult<()> {
+    guard(|| core.debug_capture_delete(root, dir, &name))
+}
+
+#[tauri::command(async)]
+fn debug_export_csv(
+    core: State<AppCore>,
+    root: PathBuf,
+    name: String,
+    headers: Vec<String>,
+    rows: Vec<Vec<String>>,
+) -> AppResult<String> {
+    guard(|| core.debug_export_csv(root, &name, headers, rows))
+}
+
+#[tauri::command(async)]
+fn debug_export_trends(
+    core: State<AppCore>,
+    root: PathBuf,
+    entities: bool,
+    unit: String,
+    rows: Vec<TrendRowIn>,
+) -> AppResult<String> {
+    guard(|| core.debug_export_trends(root, entities, &unit, rows))
+}
+
+#[tauri::command(async)]
+fn debug_export_matrix(
+    core: State<AppCore>,
+    root: PathBuf,
+    target: String,
+    group_entities: bool,
+    group_systems: bool,
+) -> AppResult<MatrixExport> {
+    guard(|| core.debug_export_matrix(root, &target, group_entities, group_systems))
+}
+
+#[tauri::command(async)]
+fn debug_replay_open(
+    app: tauri::AppHandle,
+    core: State<AppCore>,
+    path: String,
+) -> AppResult<DebugOpenReplay> {
+    guard(|| core.debug_replay_open(&path, emitter(&app)))
+}
+
+#[tauri::command(async)]
+fn debug_replay_control(
+    core: State<AppCore>,
+    id: String,
+    action: String,
+    value: Option<String>,
+) -> AppResult<()> {
+    guard(|| core.debug_replay_control(&id, &action, value))
+}
+
+#[tauri::command(async)]
+fn debug_replay_close(core: State<AppCore>, id: String) -> AppResult<()> {
+    guard(|| core.debug_replay_close(&id))
+}
+
 /// The bundled `beacon` sidecar: Tauri installs an externalBin next to the app executable
 /// (triple suffix stripped). It starts the project daemons; never `current_exe` (this app).
 fn beacon_exe() -> PathBuf {
@@ -199,6 +357,7 @@ fn main() {
         .on_window_event(|w, e| {
             if matches!(e, tauri::WindowEvent::Destroyed) {
                 w.state::<TailStop>().renew();
+                w.state::<AppCore>().debug_shutdown();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -219,6 +378,26 @@ fn main() {
             update_check,
             update_install,
             update_rollback,
+            debug_status,
+            debug_attach,
+            debug_disconnect,
+            debug_command,
+            debug_reload,
+            debug_prompt_answer,
+            debug_request,
+            debug_tabs,
+            debug_tabs_sync,
+            debug_tab_active,
+            debug_profiler_start,
+            debug_profiler_stop,
+            debug_captures,
+            debug_capture_delete,
+            debug_export_csv,
+            debug_export_trends,
+            debug_export_matrix,
+            debug_replay_open,
+            debug_replay_control,
+            debug_replay_close,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Beacon");

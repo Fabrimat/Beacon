@@ -120,6 +120,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "beacon-debugger"
+version = "0.0.0"
+dependencies = [
+ "beacon-engine",
+ "dunce",
+ "flate2",
+ "globset",
+ "notify",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "beacon-desktop"
 version = "0.0.0"
 dependencies = [
@@ -162,6 +175,7 @@ name = "beacon-serve"
 version = "0.0.0"
 dependencies = [
  "beacon-bundler",
+ "beacon-debugger",
  "beacon-engine",
  "beacon-fetch",
  "blake3",

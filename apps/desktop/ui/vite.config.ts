@@ -7,5 +7,5 @@ export default defineConfig({
   clearScreen: false,
   server: { port: 1420, strictPort: true },
   build: { target: "chrome105", sourcemap: false },
-  test: { environment: "jsdom", include: ["test/**/*.test.tsx"] },
+  test: { environment: "jsdom", include: ["test/**/*.test.{ts,tsx}"] },
 });
