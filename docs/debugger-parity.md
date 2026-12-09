@@ -22,7 +22,7 @@ Status values: `planned: PR n` (see the PR plan below), `n/a (reason)`. Nothing 
 
 ## 1. Parity matrix
 
-Beacon names used below: `beacon-debugger` is the new crate `crates/debugger`; DAP is the Debug
+Beacon names used below: `beacon-debugger` is the new crate (added in PR 2); DAP is the Debug
 Adapter Protocol; "REPL" is `beacon debug attach`; "app" is the desktop Debugger screen.
 
 ### 1.1 Attach configuration and config provider
@@ -227,7 +227,7 @@ the game pushes `StatEvent2`.
 
 ## 2. Beacon design
 
-**Crate.** New `crates/debugger` (package `beacon-debugger`): std threads, `serde_json`, no
+**Crate.** New crate `beacon-debugger`: std threads, `serde_json`, no
 async runtime. It depends on `beacon-engine` only for project resolution (the debug mirror and
 the lockfile); there is no network code in the engine. Modules:
 

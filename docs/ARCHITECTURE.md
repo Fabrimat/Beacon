@@ -673,7 +673,7 @@ feature by feature in [debugger-parity.md](debugger-parity.md).
   roots and `targetModuleUuid` from the lockfile (dev UUID for dev builds). The VS Code
   extension configures the official debugger instead of duplicating it.
 - **Standalone debugger (post-alpha, in progress)**: Beacon also speaks the wire protocol
-  itself, so no VS Code is needed. A new crate `crates/debugger` (`beacon-debugger`, std
+  itself, so no VS Code is needed. A new crate `beacon-debugger` (std
   threads, `serde_json`; it uses `beacon-engine` only for project resolution, no network code
   in the engine) implements the handshake, requests, breakpoints (v6 and legacy), source maps,
   a DAP server, stats with `.mcstats` replay, and the profiler. `beacon debug dap` is a stdio DAP
@@ -1631,7 +1631,7 @@ official VS Code extension; design in 6.6, feature inventory in
 | PR | Content |
 |---|---|
 | 1 | Parity matrix and design docs. |
-| 2 | `crates/debugger`: wire, protocol and session, source maps, DAP (`beacon debug dap`), REPL (`beacon debug attach`), log output, command and reload requests. |
+| 2 | `beacon-debugger` crate: wire, protocol and session, source maps, DAP (`beacon debug dap`), REPL (`beacon debug attach`), log output, command and reload requests. |
 | 3 | Profiler, reload on source change, stats and `.mcstats` replay in the crate and the REPL, plus `beacon debug replay <file> [--speed HZ]`. |
 | 4 | Desktop Debugger screen (home panel features, live diagnostics, replay, profiler). |
 
