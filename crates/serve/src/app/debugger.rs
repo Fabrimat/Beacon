@@ -492,8 +492,13 @@ fn on_event(ctx: &ViewCtx, session: Option<&Session>, e: Event) -> bool {
                 json!({ "jsPath": path(&f.js_path), "tsPath": path(&f.ts_path) }),
             );
         }
-        // raw stats come through the provider; there are no breakpoints or threads in the app
-        Event::Stats(_) | Event::Stopped { .. } | Event::Thread { .. } | Event::Schema(_) => {}
+        // raw stats come through the provider; there are no breakpoints or threads in the app; a
+        // capture failure already arrived as a notification
+        Event::Stats(_)
+        | Event::Stopped { .. }
+        | Event::Thread { .. }
+        | Event::Schema(_)
+        | Event::CaptureFailed => {}
     }
     false
 }
