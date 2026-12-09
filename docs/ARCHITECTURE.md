@@ -1629,7 +1629,7 @@ artifacts (e.g. a world without one optional feature) from `config.json` alone.
 
 [BACKLOG B6](BACKLOG.md). Beacon becomes a standalone script debugger with parity with the
 official VS Code extension; design in 6.6, feature inventory in
-[debugger-parity.md](debugger-parity.md). PR 1 and PR 2 are built; PR 3 and PR 4 are not.
+[debugger-parity.md](debugger-parity.md). PR 1 to PR 3 are built; PR 4 (desktop screen) is not.
 
 | PR | Content |
 |---|---|
@@ -1698,6 +1698,8 @@ the installer, no PATH change, updater policy only, `module.json`-only forms) ar
 [phase5-plan.md](phase5-plan.md).
 
 ---
+
+**PR 3 as built (2026-12-09).** `beacon-debugger` gains the `stats`, `diagnostics`, `replay`, `profiler`, `reload` and `clock` modules in `crates/debugger/src`. The session owns a StatsProvider (`Session::stats()`) that UIs and the REPL attach listeners to, with StatBatcher and StatsStore for drain and latest-value views and no timers in the model. `.mcstats` replay is a thread-free ReplayCore plus a pacing ReplayStatsProvider (20 Hz default, 5 to 160; pause, resume, restart, faster, slower, set speed, results; 8 MiB per record and 64 MiB pending caps). Profiler captures are decoded and written only into the folder the user passed to stopProfiler, under Beacon-made names, with a TS capture via source maps and moduleMapping, size caps, and list and delete helpers. Reload on source change is a debounced watcher that clears the map cache and optionally runs say and reload. Front ends: the DAP profilerCapture event and the reloadOnSourceChanges attach argument; the REPL profile, profiles, stats and request commands; the CLI `beacon debug replay`.
 
 ## 15. Risks and open questions
 
