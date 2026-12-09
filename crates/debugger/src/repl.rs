@@ -95,7 +95,8 @@ struct St {
     captures: u64,
     /// A `profile stop` is waiting for its capture.
     capturing: bool,
-    /// Error notices seen while `capturing` (a capture that could not be written).
+    /// Capture failures reported by the session while `capturing` (a capture that could not be
+    /// written); other warnings do not count.
     capture_errors: u64,
 }
 
@@ -229,12 +230,6 @@ fn printer(rx: mpsc::Receiver<Option<Event>>, session: Session, shared: Shared, 
                 last_output = Some(text);
             }
             Event::Notification { message, level } => {
-                {
-                    let mut s = st(&shared);
-                    if s.capturing && level >= LogLevel::Warn {
-                        s.capture_errors += 1;
-                    }
-                }
                 if previous.as_deref() != Some(format!("{message}\n").as_str()) {
                     say(&out, &format!("{}{message}", level_prefix(level)));
                 }
@@ -254,6 +249,12 @@ fn printer(rx: mpsc::Receiver<Option<Event>>, session: Session, shared: Shared, 
                     (None, None) => {}
                 }
                 st(&shared).captures += 1;
+            }
+            Event::CaptureFailed => {
+                let mut s = st(&shared);
+                if s.capturing {
+                    s.capture_errors += 1;
+                }
             }
             Event::Stats(_) | Event::Schema(_) => {}
         }

@@ -74,6 +74,9 @@ pub enum Event {
     Stats(Value),
     /// A profiler capture was written: the files, in the folder given to `stop_profiler`.
     ProfilerCapture(CaptureFiles),
+    /// The capture asked for by `stop_profiler` arrived and could not be saved (sent after the
+    /// `Notification` that says why). Not sent for a capture nobody asked for.
+    CaptureFailed,
     /// The diagnostics tab descriptors changed (`SchemaEvent`, v9+); empty when the session
     /// clears them (attach, termination).
     Schema(Vec<Value>),
@@ -655,7 +658,13 @@ impl Session {
             Capabilities::for_version(version).supports_breakpoints_as_request,
         ));
         let watcher = self.start_watcher(&config);
-        lock(&self.inner.state).watcher = watcher;
+        {
+            let mut st = lock(&self.inner.state);
+            // a session ended meanwhile keeps no watcher (dropping it stops it)
+            if !st.terminated {
+                st.watcher = watcher;
+            }
+        }
         self.inner.frontend.event(Event::Initialized);
     }
 
@@ -1076,6 +1085,10 @@ impl Session {
     /// the folder of the last `stop_profiler`, whatever folder the game names. Without such a
     /// request nothing is written.
     fn handle_capture(&self, v: &Value) {
+        // a capture arriving after the session ended is not acted on
+        if self.is_terminated() {
+            return;
+        }
         // one request, one capture: a later unsolicited capture finds no folder
         let Some(dir) = lock(&self.inner.state).captures_dir.take() else {
             return self.notify(
@@ -1084,9 +1097,14 @@ impl Session {
                 true,
             );
         };
+        // the capture's own failures: a notification, then the marker
+        let fail = |message: String, level: LogLevel, to_log: bool| {
+            self.notify(message, level, to_log);
+            self.inner.frontend.event(Event::CaptureFailed);
+        };
         let Some(data) = v["capture_data"].as_str() else {
-            return self.notify(
-                "Ignored a profiler capture without data.",
+            return fail(
+                "Ignored a profiler capture without data.".into(),
                 LogLevel::Warn,
                 true,
             );
@@ -1094,7 +1112,7 @@ impl Session {
         let dir = match profiler::prepare_captures_dir(&dir) {
             Ok(d) => d,
             Err(e) => {
-                return self.notify(
+                return fail(
                     format!("Failed to write to temp file: {e}"),
                     LogLevel::Error,
                     true,
@@ -1120,9 +1138,13 @@ impl Session {
                 profiler::lookup_with(m, &name, line, column)
             })
         };
+        // the session may have ended while the files were written
+        if self.is_terminated() {
+            return;
+        }
         match r {
             Ok(files) => self.inner.frontend.event(Event::ProfilerCapture(files)),
-            Err(e) => self.notify(e, LogLevel::Error, true),
+            Err(e) => fail(e, LogLevel::Error, true),
         }
     }
 

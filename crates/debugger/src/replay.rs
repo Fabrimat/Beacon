@@ -223,7 +223,9 @@ impl ReplayCore {
     }
 }
 
-/// A rough size in memory of a record: what the byte budget counts.
+/// A rough size in memory of a record: what the byte budget counts. The stats are bounded when
+/// read (see `StatMessage::from_value`), and the flattened ids they will grow into are counted
+/// through `id_bytes`.
 fn weight(m: &StatMessage) -> usize {
     fn stat(s: &crate::stats::StatModel) -> usize {
         let values = s.values.as_ref().map_or(0, |v| {
@@ -235,9 +237,10 @@ fn weight(m: &StatMessage) -> usize {
                 .sum()
         });
         let kids = s.children.iter().flatten().map(stat).sum::<usize>();
-        96 + s.name.len() + values + kids
+        // the stat and, flattened, a second copy of its name and values
+        2 * (96 + s.name.len() + values) + kids
     }
-    64 + m.stats.iter().map(stat).sum::<usize>()
+    64 + m.id_bytes + m.stats.iter().map(stat).sum::<usize>()
 }
 
 /// JavaScript truthiness of a JSON value.
@@ -309,8 +312,11 @@ pub fn play_unpaced(path: &Path, provider: &StatsProvider) -> ReplayResults {
     core.results()
 }
 
-/// Clamps a rate to the supported range.
+/// Clamps a rate to the supported range. `NaN` is not a rate: it gives [`DEFAULT_HZ`].
 pub fn clamp_hz(hz: f64) -> f64 {
+    if hz.is_nan() {
+        return DEFAULT_HZ;
+    }
     hz.clamp(MIN_HZ, MAX_HZ)
 }
 
@@ -425,7 +431,8 @@ impl ReplayStatsProvider {
     /// `stop` does, so a rate set before it would be lost.
     pub fn start_at(&self, hz: Option<f64>) {
         self.stop();
-        if let Some(hz) = hz {
+        // a rate that is not finite is ignored (the default applies)
+        if let Some(hz) = hz.filter(|h| h.is_finite()) {
             lock(&self.shared.ctl).hz = clamp_hz(hz);
         }
         let sh = self.shared.clone();
@@ -447,6 +454,9 @@ impl ReplayStatsProvider {
 
     /// Upstream `stop`: listeners hear `on_stopped`, the run ends with its results, the speed
     /// returns to the default.
+    ///
+    /// This joins the pacing thread, which calls the listeners: a listener must not block on a
+    /// lock the caller of `stop` (or of `drop`) holds, or the two wait for each other for ever.
     pub fn stop(&self) {
         let sh = &self.shared;
         sh.provider.notify_stopped();
@@ -509,7 +519,11 @@ impl ReplayStatsProvider {
     }
 
     /// Sets the rate in ticks per second, clamped to [`MIN_HZ`]..=[`MAX_HZ`].
+    /// A rate that is not finite (`NaN`, infinity) is ignored: the speed is kept.
     pub fn set_speed_hz(&self, hz: f64) {
+        if !hz.is_finite() {
+            return;
+        }
         let hz = clamp_hz(hz);
         lock(&self.shared.ctl).hz = hz;
         // a tick being waited for follows the new rate
@@ -536,6 +550,8 @@ impl ReplayStatsProvider {
     }
 }
 
+/// Dropping stops the run like [`ReplayStatsProvider::stop`], with the same rule for listeners:
+/// they must not block on locks held by whoever drops the provider (the pacing thread is joined).
 impl Drop for ReplayStatsProvider {
     fn drop(&mut self) {
         self.stop();
@@ -858,6 +874,9 @@ mod tests {
         assert_eq!(clamp_hz(1.0), 5.0);
         assert_eq!(clamp_hz(1000.0), 160.0);
         assert_eq!(clamp_hz(60.0), 60.0);
+        assert_eq!(clamp_hz(f64::INFINITY), 160.0);
+        assert_eq!(clamp_hz(f64::NEG_INFINITY), 5.0);
+        assert_eq!(clamp_hz(f64::NAN), DEFAULT_HZ);
         assert_eq!(parse_int(" 40abc"), Some(40.0));
         assert_eq!(parse_int("-3"), Some(-3.0));
         assert_eq!(parse_int("fast"), None);
@@ -1013,12 +1032,12 @@ mod tests {
         let mut c = core(big);
         assert_eq!(drain(&mut c).1, [MSG_READ]);
         // records that are small as text but heavy in memory fill the budget before the
-        // count limit: values `[0,0,...]` are 32 bytes each once parsed
+        // count limit: values `[0,0,...]` are 32 bytes each once parsed, twice flattened
         let vals = vec!["0"; 100_000].join(",");
         let rec = format!("{{\"tick\":1,\"stats\":[{{\"name\":\"s\",\"values\":[{vals}]}}]}}\n");
         let c = core(rec.repeat(300).into_bytes());
         assert!(c.pending() < 300, "{}", c.pending());
-        assert!(c.pending() * 3_200_000 >= PENDING_BYTES_MAX);
+        assert!(c.pending() * 6_400_000 >= PENDING_BYTES_MAX);
         assert!(c.reading());
     }
 
@@ -1058,6 +1077,21 @@ mod tests {
             "{:?}",
             t.elapsed()
         );
+    }
+
+    #[test]
+    fn non_finite_speeds_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write_tmp(dir.path(), "x.mcstats", file(None, &[ev(1, 1)]));
+        let r = ReplayStatsProvider::new(&p);
+        r.set_speed_hz(40.0);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            r.set_speed_hz(bad);
+            assert_eq!(r.speed(), 40.0);
+        }
+        r.start_at(Some(f64::NAN));
+        assert_eq!(r.speed(), DEFAULT_HZ);
+        let _ = r.wait();
     }
 
     #[test]

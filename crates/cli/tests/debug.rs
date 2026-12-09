@@ -488,6 +488,24 @@ fn replay_prints_stat_updates_from_every_file_flavour() {
 }
 
 #[test]
+fn replay_json_output_is_valid_with_hostile_names() {
+    let d = tempfile::tempdir().unwrap();
+    let ev = json!({"type": "StatEvent2", "tick": 1, "stats": [
+        {"name": "a\u{7f}\u{85}\u{1b}b", "values": [1]}
+    ]});
+    std::fs::write(d.path().join("h.mcstats"), format!("{ev}\n")).unwrap();
+    let o = replay(d.path(), &["h.mcstats", "--speed", "0", "--json"]);
+    assert_eq!(o.status.code(), Some(0));
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert!(!out.is_empty());
+    for l in out.lines() {
+        assert!(!l.chars().any(|c| c.is_control()), "{l:?}");
+        let v: serde_json::Value = serde_json::from_str(l).unwrap();
+        assert_eq!(v["name"], "a\u{7f}\u{85}\u{1b}b");
+    }
+}
+
+#[test]
 fn replay_failures_exit_one() {
     let d = tempfile::tempdir().unwrap();
     let o = replay(d.path(), &["missing.mcstats", "--speed", "0"]);

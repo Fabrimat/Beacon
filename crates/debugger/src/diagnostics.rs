@@ -400,6 +400,9 @@ fn csv_row<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
 
 /// The reference `TableCsvExporter`: the header row, then one line per row in header order (a
 /// missing key is an empty cell), joined with `\n` and without a trailing newline.
+///
+/// Like the reference exporter, cells that start with `=`, `+`, `-` or `@` are written as they
+/// are (no formula neutralizing): a spreadsheet may evaluate them.
 pub fn export_csv_rows(headers: &[&str], rows: &[BTreeMap<&str, CsvCell>]) -> String {
     let mut lines = vec![csv_row(headers.iter().copied())];
     for row in rows {
@@ -412,7 +415,8 @@ pub fn export_csv_rows(headers: &[&str], rows: &[BTreeMap<&str, CsvCell>]) -> St
     lines.join("\n")
 }
 
-/// Plain text rows (a table view's cells) as CSV with the same quoting.
+/// Plain text rows (a table view's cells) as CSV with the same quoting, and the same lack of
+/// formula neutralizing (see [`export_csv_rows`]).
 pub fn export_csv_text(headers: &[String], rows: &[Vec<String>]) -> String {
     let mut lines = vec![csv_row(headers.iter().map(String::as_str))];
     lines.extend(rows.iter().map(|r| csv_row(r.iter().map(String::as_str))));

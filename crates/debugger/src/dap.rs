@@ -103,7 +103,7 @@ impl Frontend for DapFrontend {
                 Some(serde_json::to_value(files).unwrap_or(Value::Null)),
             ),
             // statistics are consumed through `Session::stats`, not over DAP
-            Event::Stats(_) => {}
+            Event::Stats(_) | Event::CaptureFailed => {}
         }
     }
 

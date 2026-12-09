@@ -148,11 +148,23 @@ pub fn prepare_captures_dir(path: &Path) -> io::Result<PathBuf> {
     dunce::canonicalize(path)
 }
 
-/// Whether the folder the game named is the folder the user asked for (compared canonically
-/// when it exists). Only for a warning: the game's path is never written to.
+/// Whether the folder the game named is the folder the user asked for. Only for a warning: the
+/// game's path is never written to, and never touched on disk either (resolving it could reach
+/// a game-chosen network host), so this compares the text only: separators and trailing slashes
+/// are normalized, and the case is ignored on Windows.
 pub fn same_folder(game_path: &str, requested: &Path) -> bool {
-    let g = Path::new(game_path);
-    dunce::canonicalize(g).is_ok_and(|g| g == requested) || g == requested
+    fn norm(p: &str) -> String {
+        let s = p.replace('\\', "/");
+        let s = s.trim_end_matches('/');
+        if cfg!(windows) {
+            s.to_lowercase()
+        } else {
+            s.to_owned()
+        }
+    }
+    let req = requested.to_string_lossy();
+    // a root (`/`) trims to nothing on both sides
+    norm(game_path) == norm(&req)
 }
 
 /// Writes a new file; an existing file (or a symlink in its place) is an error, never replaced.
@@ -475,6 +487,14 @@ mod tests {
         let canon = dir.path().canonicalize().unwrap();
         assert!(same_folder(canon.to_str().unwrap(), &canon));
         assert!(!same_folder("/somewhere/else", &canon));
+        // text only: separators, trailing slashes; a UNC-like name is not resolved
+        assert!(same_folder("/a/b/", Path::new("/a/b")));
+        assert!(same_folder("/a\\b", Path::new("/a/b")));
+        assert!(!same_folder(
+            "\\\\no-such-host.invalid\\share\\x",
+            Path::new("/a/b")
+        ));
+        assert_eq!(same_folder("/A/B", Path::new("/a/b")), cfg!(windows));
         fs::write(canon.join("b.cpuprofile"), "{}").unwrap();
         fs::write(canon.join("a.cpuprofile"), "{}").unwrap();
         fs::write(canon.join("notes.txt"), "x").unwrap();

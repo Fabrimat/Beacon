@@ -243,10 +243,35 @@ struct Printer {
     failed: AtomicBool,
 }
 
+impl Printer {
+    fn emit(&self, line: &str) {
+        // a closed pipe (`| head -1`) ends the replay quietly, like any filter's reader going away
+        if writeln!(std::io::stdout().lock(), "{line}").is_err() {
+            std::process::exit(exit::OK);
+        }
+    }
+}
+
+/// One stat as a JSON line: DEL and C1 controls (which serde_json leaves raw) become `\u00XX`
+/// so the file's text cannot drive a terminal; the line stays valid JSON.
+fn json_line(s: &StatData) -> String {
+    let raw = serde_json::to_string(s).expect("json");
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        if c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c) {
+            out.push_str(&format!("\\u{:04x}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 impl StatsListener for Printer {
     fn on_stat_updated(&self, s: &StatData) {
         let line = if self.json {
-            serde_json::to_string(s).expect("json")
+            // already valid JSON (serde_json escapes C0): DEL and C1 are escaped as JSON too
+            return self.emit(&json_line(s));
         } else if !s.children_string_values.is_empty() {
             format!(
                 "tick {} {}: {} rows",
@@ -259,12 +284,8 @@ impl StatsListener for Printer {
         } else {
             return;
         };
-        // a closed pipe (`| head -1`) ends the replay quietly, like any filter's reader going away
         // stat ids and values come from the file: never let them drive the terminal
-        let line = beacon_debugger::repl::escape_controls(&line);
-        if writeln!(std::io::stdout().lock(), "{line}").is_err() {
-            std::process::exit(exit::OK);
-        }
+        self.emit(&beacon_debugger::repl::escape_controls(&line));
     }
 
     fn on_notification(&self, message: &str) {
@@ -307,5 +328,25 @@ fn replay_cmd(o: &Opts, a: &ReplayArgs, cwd: &Path) -> i32 {
         exit::DIAGNOSTICS
     } else {
         exit::OK
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use beacon_debugger::stats::{StatMessage, flatten};
+
+    #[test]
+    fn json_lines_escape_del_and_c1_and_stay_valid() {
+        let m = StatMessage::from_value(&serde_json::json!({"tick": 1, "stats": [
+            {"name": "a\u{7f}b\u{85}c\u{1b}d", "values": ["\u{9f}x"]}
+        ]}))
+        .unwrap();
+        let line = json_line(&flatten(&m)[0]);
+        assert!(!line.chars().any(|c| c.is_control()), "{line:?}");
+        assert!(line.contains("\\u007f") && line.contains("\\u0085") && line.contains("\\u009f"));
+        let back: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(back["name"], "a\u{7f}b\u{85}c\u{1b}d");
+        assert_eq!(back["values"][0], "\u{9f}x");
     }
 }

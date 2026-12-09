@@ -12,6 +12,7 @@ use crate::diagnostics::DiagnosticsTabDescriptor;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Delay the reference panel waits before posting queued updates as one batch.
@@ -90,8 +91,57 @@ pub struct StatModel {
     pub should_aggregate: bool,
 }
 
+/// Deepest nesting of stats kept; a deeper stat (and what is below it) is dropped.
+pub const MAX_DEPTH: usize = 16;
+/// Longest stat name kept, in bytes (cut on a character boundary).
+pub const MAX_NAME_BYTES: usize = 256;
+/// Most stats kept from one message.
+pub const MAX_NODES: usize = 20_000;
+/// Most bytes of flattened ids (`full_id` plus `parent_full_id` of every stat) kept from one
+/// message: flattening repeats the ancestors' names in every descendant's ids.
+pub const MAX_ID_BYTES: usize = 8 << 20;
+/// Most distinct `full_id`s a [`StatsStore`] keeps.
+pub const MAX_STORE_ENTRIES: usize = 20_000;
+
+/// What one message may still use while it is read; what is over is dropped and counted.
+struct Budget {
+    nodes: usize,
+    id_bytes: usize,
+    /// Stats left out (a dropped stat counts once, not its descendants).
+    dropped: usize,
+    /// Bytes of flattened ids of the stats kept.
+    used_id_bytes: usize,
+}
+
+fn truncate_name(s: &str) -> String {
+    if s.len() <= MAX_NAME_BYTES {
+        return s.to_owned();
+    }
+    let mut end = MAX_NAME_BYTES;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
 impl StatModel {
-    fn from_value(v: &Value) -> Self {
+    /// `parent_id_len`: length of the parent's `full_id` (`None` for a top-level stat).
+    fn from_value(
+        v: &Value,
+        depth: usize,
+        parent_id_len: Option<usize>,
+        budget: &mut Budget,
+    ) -> Option<Self> {
+        let name = truncate_name(v["name"].as_str().unwrap_or_default());
+        let id_len = parent_id_len.map_or(name.len(), |p| p + 1 + name.len());
+        let cost = id_len + parent_id_len.unwrap_or(0);
+        if depth >= MAX_DEPTH || budget.nodes == 0 || cost > budget.id_bytes {
+            budget.dropped += 1;
+            return None;
+        }
+        budget.nodes -= 1;
+        budget.id_bytes -= cost;
+        budget.used_id_bytes += cost;
         let values = v.get("values").and_then(Value::as_array).map(|a| {
             a.iter()
                 .filter_map(|x| match x {
@@ -102,12 +152,13 @@ impl StatModel {
                 })
                 .collect()
         });
-        Self {
-            name: v["name"].as_str().unwrap_or_default().to_owned(),
-            children: v
-                .get("children")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().map(Self::from_value).collect()),
+        let children = v
+            .get("children")
+            .and_then(Value::as_array)
+            .map(|a| Self::list_from_values(a, depth + 1, Some(id_len), budget));
+        Some(Self {
+            name,
+            children,
             values,
             // JavaScript truthiness of the field
             should_aggregate: match &v["should_aggregate"] {
@@ -117,7 +168,25 @@ impl StatModel {
                 Value::Array(_) | Value::Object(_) => true,
                 Value::Null => false,
             },
+        })
+    }
+
+    fn list_from_values(
+        a: &[Value],
+        depth: usize,
+        parent_id_len: Option<usize>,
+        budget: &mut Budget,
+    ) -> Vec<Self> {
+        let mut out = Vec::new();
+        for (i, v) in a.iter().enumerate() {
+            if budget.nodes == 0 {
+                // nothing more fits: do not even look at the rest
+                budget.dropped += a.len() - i;
+                break;
+            }
+            out.extend(Self::from_value(v, depth, parent_id_len, budget));
         }
+        out
     }
 }
 
@@ -126,11 +195,20 @@ impl StatModel {
 pub struct StatMessage {
     pub tick: i64,
     pub stats: Vec<StatModel>,
+    /// Stats the message had beyond the limits ([`MAX_DEPTH`], [`MAX_NODES`], [`MAX_ID_BYTES`]),
+    /// left out; a dropped stat counts once, not the stats below it.
+    #[serde(skip)]
+    pub dropped: usize,
+    /// Bytes of flattened ids of the stats kept (what flattening will allocate for ids).
+    #[serde(skip)]
+    pub id_bytes: usize,
 }
 
 impl StatMessage {
     /// Reads a message leniently: a missing `tick` is 0, a missing `stats` is empty, values that
-    /// are neither numbers nor strings are dropped. `None` when `v` is not an object.
+    /// are neither numbers nor strings are dropped. Memory is bounded whatever the game sends:
+    /// names are cut to [`MAX_NAME_BYTES`], nesting to [`MAX_DEPTH`], and the stats kept are at
+    /// most [`MAX_NODES`] (see `dropped`). `None` when `v` is not an object.
     pub fn from_value(v: &Value) -> Option<Self> {
         let o = v.as_object()?;
         let tick = match o.get("tick") {
@@ -140,12 +218,23 @@ impl StatMessage {
                 .unwrap_or(0),
             _ => 0,
         };
+        let mut budget = Budget {
+            nodes: MAX_NODES,
+            id_bytes: MAX_ID_BYTES,
+            dropped: 0,
+            used_id_bytes: 0,
+        };
         let stats = o
             .get("stats")
             .and_then(Value::as_array)
-            .map(|a| a.iter().map(StatModel::from_value).collect())
+            .map(|a| StatModel::list_from_values(a, 0, None, &mut budget))
             .unwrap_or_default();
-        Some(Self { tick, stats })
+        Some(Self {
+            tick,
+            stats,
+            dropped: budget.dropped,
+            id_bytes: budget.used_id_bytes,
+        })
     }
 }
 
@@ -439,10 +528,12 @@ impl StatsListener for StatBatcher {
 }
 
 /// Keeps the latest update of every stat by `full_id` (the REPL's `stats` summary, a UI's
-/// current-values view).
+/// current-values view). At most [`MAX_STORE_ENTRIES`] ids: a new id past that is refused and
+/// counted (see [`StatsStore::dropped`]), the ones kept still update.
 #[derive(Default)]
 pub struct StatsStore {
     latest: Mutex<BTreeMap<String, StatData>>,
+    dropped: AtomicU64,
 }
 
 impl StatsStore {
@@ -457,12 +548,23 @@ impl StatsStore {
 
     pub fn clear(&self) {
         lock(&self.latest).clear();
+        self.dropped.store(0, Ordering::Relaxed);
+    }
+
+    /// Updates refused because the store was full of other ids.
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
     }
 }
 
 impl StatsListener for StatsStore {
     fn on_stat_updated(&self, stat: &StatData) {
-        lock(&self.latest).insert(stat.full_id.clone(), stat.clone());
+        let mut m = lock(&self.latest);
+        if m.len() >= MAX_STORE_ENTRIES && !m.contains_key(&stat.full_id) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        m.insert(stat.full_id.clone(), stat.clone());
     }
 }
 
@@ -590,7 +692,7 @@ mod tests {
             m,
             StatMessage {
                 tick: 5,
-                stats: vec![]
+                ..Default::default()
             }
         );
         assert!(flatten(&m).is_empty());
@@ -670,5 +772,79 @@ mod tests {
         );
         assert_eq!(store.get("s").unwrap().tick, 4);
         assert_eq!(store.snapshot().len(), 1);
+    }
+
+    fn nested(depth: usize, name: &str) -> Value {
+        let mut v = json!({"name": name, "values": [1]});
+        for _ in 1..depth {
+            v = json!({"name": name, "children": [v]});
+        }
+        v
+    }
+
+    #[test]
+    fn nesting_and_names_are_bounded() {
+        let long = "é".repeat(125_000);
+        let m = msg(json!({"tick": 1, "stats": [nested(60, &long)]}));
+        assert_eq!(m.dropped, 1);
+        let flat = flatten(&m);
+        assert_eq!(flat.len(), MAX_DEPTH);
+        for s in &flat {
+            assert!(s.name.len() <= MAX_NAME_BYTES && s.name.is_char_boundary(s.name.len()));
+        }
+        let ids: usize = flat
+            .iter()
+            .map(|s| s.full_id.len() + s.parent_full_id.len())
+            .sum();
+        assert_eq!(ids, m.id_bytes);
+        assert!(ids <= MAX_ID_BYTES);
+    }
+
+    #[test]
+    fn wide_messages_keep_at_most_max_nodes() {
+        let kids: Vec<Value> = (0..MAX_NODES + 50)
+            .map(|i| json!({"name": format!("n{i}")}))
+            .collect();
+        let m = msg(json!({"stats": [{"name": "r", "children": kids}]}));
+        assert_eq!(flatten(&m).len(), MAX_NODES);
+        assert_eq!(m.dropped, 51);
+    }
+
+    #[test]
+    fn flattened_ids_are_bounded() {
+        // many stats, each deep with long names: ids repeat the ancestors
+        let tree = nested(MAX_DEPTH, &"x".repeat(MAX_NAME_BYTES));
+        let stats: Vec<Value> = (0..2_000).map(|_| tree.clone()).collect();
+        let m = msg(json!({"stats": stats}));
+        let flat = flatten(&m);
+        let ids: usize = flat
+            .iter()
+            .map(|s| s.full_id.len() + s.parent_full_id.len())
+            .sum();
+        assert!(ids <= MAX_ID_BYTES, "{ids}");
+        assert!(m.dropped > 0);
+    }
+
+    #[test]
+    fn store_refuses_new_ids_past_the_cap() {
+        let store = StatsStore::default();
+        let mk = |id: String, tick| {
+            let mut d = flatten(&msg(json!({"tick": tick, "stats": [{"name": "a"}]}))).remove(0);
+            d.full_id = id;
+            d
+        };
+        for i in 0..MAX_STORE_ENTRIES {
+            store.on_stat_updated(&mk(format!("s{i}"), 1));
+        }
+        store.on_stat_updated(&mk("extra".into(), 1));
+        assert_eq!(store.snapshot().len(), MAX_STORE_ENTRIES);
+        assert_eq!(store.dropped(), 1);
+        assert!(store.get("extra").is_none());
+        // a known id still updates
+        store.on_stat_updated(&mk("s5".into(), 9));
+        assert_eq!(store.get("s5").unwrap().tick, 9);
+        assert_eq!(store.dropped(), 1);
+        store.clear();
+        assert_eq!(store.dropped(), 0);
     }
 }

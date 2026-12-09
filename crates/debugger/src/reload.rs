@@ -84,9 +84,10 @@ impl WatchPlan {
         match &self.filter {
             Filter::Maps => ext(&["map", "js"]),
             Filter::Js => ext(&["js"]),
+            // what Beacon itself writes under the project (captures, exports) is not a source
             Filter::Glob(g) => path
                 .strip_prefix(&self.root)
-                .is_ok_and(|rel| g.is_match(rel)),
+                .is_ok_and(|rel| !is_beacon_output(rel) && g.is_match(rel)),
         }
     }
 }
@@ -126,6 +127,17 @@ pub fn plan(
         }));
     }
     Ok(None)
+}
+
+/// Whether `rel` (relative to the project root) is under `.beacon/profiles` or `.beacon/exports`:
+/// files Beacon writes, which a broad glob must not turn into reloads. Only used with the glob,
+/// which is rooted at the project; a watch rooted inside `.beacon` (the debug mirror's source
+/// maps) never goes through it.
+fn is_beacon_output(rel: &Path) -> bool {
+    let mut c = rel.components();
+    c.next().is_some_and(|x| x.as_os_str() == ".beacon")
+        && c.next()
+            .is_some_and(|x| x.as_os_str() == "profiles" || x.as_os_str() == "exports")
 }
 
 /// Whether a filesystem event is a change of content or presence (not a read or an open).
@@ -294,6 +306,18 @@ mod tests {
         };
         let p = plan(&g, proj, None, local).unwrap().unwrap();
         assert!(p.accepts(Path::new("/p/src/a.json")) && !p.accepts(Path::new("/p/src/x/a.js")));
+        // Beacon's own captures and exports never trigger a reload, the rest of `.beacon` may
+        let all = ReloadOptions {
+            enabled: true,
+            glob: Some("**/*".into()),
+            ..Default::default()
+        };
+        let p = plan(&all, proj, None, local).unwrap().unwrap();
+        assert!(p.accepts(Path::new("/p/a/b.js")));
+        assert!(!p.accepts(Path::new("/p/.beacon/profiles/x.cpuprofile")));
+        assert!(!p.accepts(Path::new("/p/.beacon/exports/x.csv")));
+        assert!(p.accepts(Path::new("/p/.beacon/debug/x.js")));
+        assert!(p.accepts(Path::new("/p/src/.beacon/profiles/x.js")));
         let bad = ReloadOptions {
             enabled: true,
             glob: Some("src/[".into()),
