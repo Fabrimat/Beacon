@@ -1259,7 +1259,7 @@ fn captures_go_only_into_the_requested_folder() {
     else {
         unreachable!()
     };
-    let wanted = wanted.canonicalize().unwrap();
+    let wanted = dunce::canonicalize(&wanted).unwrap();
     let (js, ts) = (
         files.js_path.unwrap(),
         files.ts_path.expect("mapped through the esbuild maps"),

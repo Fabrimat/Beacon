@@ -228,7 +228,7 @@ fn dap_session_without_source_lookups() {
     assert_eq!(types[..3], ["protocol", "stopOnException", "resume"]);
     assert!(got.contains(&json!({"type": "minecraftCommand", "command": {"command": "say hi", "dimension_type": "overworld"}})));
     assert!(got.contains(&json!({"type": "minecraftCommand", "command": {"command": "reload", "dimension_type": "overworld"}})));
-    assert!(got.contains(&json!({"type": "stopProfiler", "profiler": {"captures_path": d.path().canonicalize().unwrap().join("caps").to_str().unwrap(), "target_module_uuid": "11111111-2222-3333-4444-555555555555"}})));
+    assert!(got.contains(&json!({"type": "stopProfiler", "profiler": {"captures_path": dunce::canonicalize(d.path()).unwrap().join("caps").to_str().unwrap(), "target_module_uuid": "11111111-2222-3333-4444-555555555555"}})));
     c.finish();
 }
 
