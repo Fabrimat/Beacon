@@ -828,7 +828,7 @@ fn exports_go_to_the_project_exports_folder_under_beacon_made_names() {
         )
         .unwrap();
     let path = PathBuf::from(path);
-    let canon = std::fs::canonicalize(p.path()).unwrap();
+    let canon = dunce::canonicalize(p.path()).unwrap();
     assert!(
         path.starts_with(canon.join(".beacon").join("exports")),
         "{path:?}"
@@ -939,7 +939,7 @@ fn the_matrix_csv_is_written_byte_for_byte_without_crossing_the_webview() {
     );
     assert!(
         path.starts_with(
-            std::fs::canonicalize(p.path())
+            dunce::canonicalize(p.path())
                 .unwrap()
                 .join(".beacon/exports")
         )
@@ -1141,7 +1141,7 @@ fn captures_need_a_project_and_stay_where_they_are_told() {
     // relative: inside the project; absolute: the user's own folder
     let inside = c.debug_captures(root.clone(), Some("a/b".into())).unwrap();
     assert!(Path::new(&inside.dir).ends_with("a/b"));
-    assert!(Path::new(&inside.dir).starts_with(std::fs::canonicalize(p.path()).unwrap()));
+    assert!(Path::new(&inside.dir).starts_with(dunce::canonicalize(p.path()).unwrap()));
     let other = project();
     let abs = c
         .debug_captures(

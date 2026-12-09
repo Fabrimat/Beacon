@@ -25,6 +25,7 @@ getrandom = "0.4.3"
 notify = "8"
 
 [dev-dependencies]
+dunce = "1"
 tempfile = "3"
 # scriptable game for tests/app_debugger.rs
 beacon-debugger = { path = "../debugger", features = ["mock"] }

@@ -247,6 +247,7 @@ dependencies = [
  "blake3",
  "crossbeam-channel",
  "dirs",
+ "dunce",
  "getrandom 0.4.3",
  "libc",
  "lsp-server",
