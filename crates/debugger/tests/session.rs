@@ -695,7 +695,6 @@ fn malformed_game_input_ends_the_session_cleanly() {
     for v in [
         json!(null),
         json!({"type": "event", "event": {"type": "StoppedEvent", "thread": "x"}}),
-        json!({"type": "event", "event": {"type": "ProtocolEvent", "version": "six"}}),
         json!({"type": "response", "request_seq": 999, "body": 1}),
         json!({"type": "response", "request_seq": -1}),
         json!({"type": "event", "event": {"type": "Unknown"}}),
@@ -705,7 +704,18 @@ fn malformed_game_input_ends_the_session_cleanly() {
     game.send_event(json!({"type": "ThreadEvent", "reason": "started", "thread": 2}));
     rec.wait(|e| matches!(e, Event::Thread { thread: 2, .. }))
         .unwrap();
+    // a second ProtocolEvent runs the handshake again, as upstream: an unreadable version is
+    // too old and ends the session; nothing sent after it is dispatched
+    game.send_event(json!({"type": "ProtocolEvent", "version": "six"}));
+    game.send_event(json!({"type": "ThreadEvent", "reason": "started", "thread": 3}));
+    let end = rec.wait(|e| matches!(e, Event::Terminated { .. })).unwrap();
+    assert!(matches!(end, Event::Terminated { reason } if reason.contains("Downgrade")));
     s.close();
+    assert!(
+        !rec.events()
+            .iter()
+            .any(|e| matches!(e, Event::Thread { thread: 3, .. }))
+    );
 }
 
 #[test]
@@ -1017,20 +1027,31 @@ fn close_does_not_wait_for_a_blocked_write() {
     s.attach(config(port)).unwrap();
     s.start();
     assert_eq!(rec.outcome(), Event::Initialized);
-    // far more than the socket buffers hold: the write blocks inside `send`
-    let s2 = s.clone();
-    let writer = std::thread::spawn(move || s2.run_command(&"x".repeat(64 * 1024 * 1024)));
+    // far more than the socket buffers hold: the writer thread blocks on it, while sending
+    // itself only queues
+    let t0 = Instant::now();
+    s.run_command(&"x".repeat(64 * 1024 * 1024)).unwrap();
+    s.run_command("after").unwrap();
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "send waited {:?}",
+        t0.elapsed()
+    );
     std::thread::sleep(Duration::from_millis(300));
     let t0 = Instant::now();
     s.close();
+    // the reader join is bounded too: this peer neither reads nor closes
     assert!(
         t0.elapsed() < Duration::from_secs(5),
         "close waited {:?}",
         t0.elapsed()
     );
-    assert!(writer.join().unwrap().is_err());
+    assert_eq!(s.run_command("late"), Err("not connected".into()));
+    // once the game goes away, the session ends for good
     let _ = release_tx.send(());
     game.join().unwrap();
+    rec.wait(|e| matches!(e, Event::Terminated { .. }))
+        .expect("no termination after the game left");
 }
 
 #[test]

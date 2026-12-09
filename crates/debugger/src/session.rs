@@ -15,7 +15,7 @@ use crate::wire;
 use beacon_engine::debug::Mode;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::io;
+use std::io::{self, Write};
 use std::net::{
     IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs,
 };
@@ -31,6 +31,10 @@ const CONNECT_RETRY_WAIT: Duration = Duration::from_millis(500);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEBUGGER_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `close` waits for the reader thread. A socket whose peer neither reads nor closes
+/// can keep a blocked `recv` alive after `shutdown` on some systems (Winsock does not abort a
+/// pending call from another handle); the thread is then left to end on its own.
+const READER_JOIN_WAIT: Duration = Duration::from_secs(2);
 
 /// What a session tells its front end.
 #[derive(Debug, Clone, PartialEq)]
@@ -143,10 +147,11 @@ struct ListenHandle {
 struct Inner {
     frontend: Arc<dyn Frontend>,
     state: Mutex<State>,
-    /// Held across a whole write, so writes never interleave.
-    writer: Mutex<Option<TcpStream>>,
-    /// Another handle on the same socket, only for `shutdown`: closing must not wait for the
-    /// writer lock, which a write to a game that stopped reading can hold.
+    /// Queue of framed messages for the writer thread, which owns the socket's write half.
+    /// Sending only enqueues, so no caller (and never `close`) waits on a blocked socket write;
+    /// the queue keeps the order. `None` when there is no connection.
+    writer: Mutex<Option<Sender<Vec<u8>>>>,
+    /// Another handle on the same socket, only for `shutdown`.
     shutdown: Mutex<Option<TcpStream>>,
     pending: Mutex<HashMap<u64, Sender<Result<Value, String>>>>,
     /// Debugger requests (v7+) waiting for their `debuggee-response`.
@@ -156,7 +161,8 @@ struct Inner {
     /// Set by the watcher: the source maps changed on disk and the cache must go.
     maps_dirty: Arc<AtomicBool>,
     breakpoints: Mutex<Option<Handler>>,
-    reader: Mutex<Option<JoinHandle<()>>>,
+    /// The reader thread and a channel that disconnects when it ends (for a bounded join).
+    reader: Mutex<Option<(JoinHandle<()>, mpsc::Receiver<()>)>>,
     /// Set by `close`: a connection accepted afterwards is shut down at once.
     closed: AtomicBool,
     /// Set by the first `attach`.
@@ -353,9 +359,15 @@ impl Session {
             .and_then(|l| Some((l.listener.take()?, l.stop.clone())));
         drop(st);
         let me = self.clone();
+        // dropped when the thread ends, however it ends: `close` waits on it
+        let (done_tx, done_rx) = mpsc::channel::<()>();
         let h = match (stream, accept) {
-            (Some(s), _) => thread::spawn(move || me.run(s)),
+            (Some(s), _) => thread::spawn(move || {
+                let _done = done_tx;
+                me.run(s)
+            }),
             (None, Some((l, stop))) => thread::spawn(move || {
+                let _done = done_tx;
                 let s = l.accept();
                 // the listener goes right away: one game per session
                 drop(l);
@@ -368,7 +380,7 @@ impl Session {
             }),
             (None, None) => return,
         };
-        *lock(&self.inner.reader) = Some(h);
+        *lock(&self.inner.reader) = Some((h, done_rx));
     }
 
     /// Reader loop of one connection.
@@ -378,7 +390,20 @@ impl Session {
         match (s.try_clone(), s.try_clone()) {
             (Ok(w), Ok(h)) => {
                 *lock(&self.inner.shutdown) = Some(h);
-                *lock(&self.inner.writer) = Some(w);
+                let (tx, rx) = mpsc::channel::<Vec<u8>>();
+                *lock(&self.inner.writer) = Some(tx);
+                let me = self.clone();
+                // detached: it ends when the queue is dropped (`close_session`) or a write
+                // fails; a write blocked on a peer that stopped reading must not hold up anyone
+                thread::spawn(move || {
+                    let mut w = w;
+                    for b in rx {
+                        if let Err(e) = w.write_all(&b).and_then(|()| w.flush()) {
+                            me.terminate(&e.to_string(), LogLevel::Log);
+                            return;
+                        }
+                    }
+                });
             }
             (Err(e), _) | (_, Err(e)) => return self.terminate(&e.to_string(), LogLevel::Log),
         }
@@ -388,6 +413,11 @@ impl Session {
         let mut r = io::BufReader::new(s);
         loop {
             match wire::read_message(&mut r) {
+                // after termination nothing more is dispatched, whatever is still buffered
+                Ok(Some(_)) if self.is_terminated() => return,
+                Ok(Some(_)) if self.inner.closed.load(Ordering::SeqCst) => {
+                    return self.terminate("socket closed", LogLevel::Log);
+                }
                 Ok(Some(v)) => self.receive(&v),
                 Ok(None) => return self.terminate("socket closed", LogLevel::Log),
                 Err(e) => return self.terminate(&e.to_string(), LogLevel::Log),
@@ -736,12 +766,9 @@ impl Session {
 
     /// Closes the game connection; the reader then ends the session ("socket closed").
     fn close_session(&self) {
-        // shut down first, without the writer lock: that also fails a write in progress, which
-        // then releases the writer
+        // dropping the queue ends the writer thread after its current write
+        lock(&self.inner.writer).take();
         if let Some(s) = lock(&self.inner.shutdown).take() {
-            let _ = s.shutdown(Shutdown::Both);
-        }
-        if let Some(s) = lock(&self.inner.writer).take() {
             let _ = s.shutdown(Shutdown::Both);
         }
         if let Some(s) = lock(&self.inner.state).connected_stream.take() {
@@ -753,34 +780,33 @@ impl Session {
         }
     }
 
-    /// DAP `disconnect` / front end shutdown: closes everything and joins the reader.
+    /// DAP `disconnect` / front end shutdown: closes everything and joins the reader, waiting
+    /// at most [`READER_JOIN_WAIT`] for it.
     pub fn close(&self) {
         self.inner.closed.store(true, Ordering::SeqCst);
         self.close_server();
         self.close_session();
-        let h = lock(&self.inner.reader).take();
-        if let Some(h) = h
+        let r = lock(&self.inner.reader).take();
+        if let Some((h, done)) = r
             && h.thread().id() != thread::current().id()
         {
-            let _ = h.join();
+            match done.recv_timeout(READER_JOIN_WAIT) {
+                Err(mpsc::RecvTimeoutError::Timeout) => {} // left to end on its own
+                _ => {
+                    let _ = h.join();
+                }
+            }
         }
     }
 
-    /// Sends a message; an error when there is no connection (upstream drops it silently) or
-    /// the write fails (which also ends the session, like a socket `error` event).
+    /// Queues a message for the game. An error when there is no connection (upstream drops it
+    /// silently). A failing write ends the session (like a socket `error` event), which fails
+    /// every pending request and every later send.
     pub fn send(&self, msg: Outgoing) -> Result<(), String> {
-        let r = {
-            let mut w = lock(&self.inner.writer);
-            let Some(s) = w.as_mut() else {
-                return Err("not connected".into());
-            };
-            wire::write_message(s, &msg.to_json())
-        };
-        r.map_err(|e| {
-            let m = e.to_string();
-            self.terminate(&m, LogLevel::Log);
-            m
-        })
+        let bytes = wire::encode(&msg.to_json());
+        let w = lock(&self.inner.writer);
+        let tx = w.as_ref().ok_or("not connected")?;
+        tx.send(bytes).map_err(|_| "not connected".to_owned())
     }
 
     /// Sends a request and waits for its response body. Errors: no connection, the game's
