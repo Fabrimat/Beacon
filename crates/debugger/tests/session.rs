@@ -1144,3 +1144,323 @@ fn close_ends_the_session_even_when_the_reader_is_stuck() {
     assert!(waiting.join().unwrap().is_err());
     let _ = release_tx.send(());
 }
+
+// ---------------------------------------------------------------------------------------------
+// Stats, profiler captures, reload on change.
+// ---------------------------------------------------------------------------------------------
+
+fn fixtures() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sourcemap/esbuild")
+}
+
+/// A capture with one location in `main.js` (compiled line 12, which maps to `main.ts:3`).
+fn capture_json() -> Value {
+    let frame = json!({"functionName": "main", "scriptId": "1", "url": "main.js", "lineNumber": 12, "columnNumber": 0});
+    json!({
+        "nodes": [{"id": 1, "callFrame": frame}],
+        "$vscode": {"locations": [{
+            "callFrame": frame,
+            "locations": [{"lineNumber": 12, "columnNumber": 0, "source": {"name": "main.js", "path": "main.js"}}],
+        }]},
+    })
+}
+
+fn capture_event(base: &str, data: &Value) -> Value {
+    json!({
+        "type": "ProfilerCapture",
+        "capture_base_path": base,
+        "capture_data": beacon_debugger::replay::base64_encode(data.to_string().as_bytes()),
+    })
+}
+
+#[derive(Default)]
+struct StatLog(Mutex<Vec<String>>);
+impl beacon_debugger::stats::StatsListener for StatLog {
+    fn on_stat_updated(&self, s: &beacon_debugger::stats::StatData) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{}@{}", s.full_id, s.tick));
+    }
+    fn on_schema_received(&self, d: &[beacon_debugger::diagnostics::DiagnosticsTabDescriptor]) {
+        self.0.lock().unwrap().push(format!("schema:{}", d.len()));
+    }
+}
+
+#[test]
+fn stat_events_reach_the_session_provider() {
+    let rec = Rec::new();
+    let schema = vec![
+        json!({"name": "T", "stat_group_id": "g", "data_source": "server", "display_type": "table", "later": 1}),
+    ];
+    let (s, game, _) = attach(
+        MockConfig {
+            version: 9,
+            schema: Some(schema),
+            ..MockConfig::default()
+        },
+        &rec,
+        |_| {},
+    );
+    rec.wait(|e| matches!(e, Event::Schema(d) if d.len() == 1))
+        .unwrap();
+    // a listener added after the schema gets the cached one
+    let log = Arc::new(StatLog::default());
+    s.stats().add_listener(log.clone());
+    assert_eq!(*log.0.lock().unwrap(), ["schema:1"]);
+    assert_eq!(s.stats().schema()[0].extra["later"], 1);
+    game.send_event(json!({"type": "StatEvent2", "tick": 7, "stats": [
+        {"name": "server", "children": [{"name": "mem", "values": [1]}]},
+    ]}));
+    // sparse events do not disturb the reader
+    game.send_event(json!({"type": "StatEvent2", "tick": 8}));
+    rec.wait(|e| matches!(e, Event::Stats(v) if v["tick"] == 8))
+        .unwrap();
+    assert_eq!(
+        *log.0.lock().unwrap(),
+        ["schema:1", "server@7", "server_mem@7"]
+    );
+    game.close();
+    rec.wait(|e| matches!(e, Event::Terminated { .. })).unwrap();
+    assert!(log.0.lock().unwrap().contains(&"schema:0".to_string()));
+    s.close();
+}
+
+#[test]
+fn captures_go_only_into_the_requested_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let wanted = d.path().join("wanted");
+    let evil = d.path().join("evil");
+    std::fs::create_dir(&evil).unwrap();
+    let data = capture_json();
+    let rec = Rec::new();
+    let (s, game, _) = attach(
+        MockConfig {
+            version: 8,
+            ..MockConfig::default()
+        },
+        &rec,
+        |c| {
+            c.local_root = fixtures();
+            c.source_map_root = Some(fixtures().join("out"));
+            c.working_dir = d.path().to_owned();
+        },
+    );
+    // no request yet: a capture is ignored, nothing is written anywhere
+    game.send_event(capture_event(evil.to_str().unwrap(), &data));
+    rec.wait(|e| matches!(e, Event::Notification { message, .. } if message.contains("no captures folder")))
+        .unwrap();
+    assert_eq!(std::fs::read_dir(&evil).unwrap().count(), 0);
+    assert!(!wanted.exists());
+    // the game names another folder than the one asked for: the asked one is used
+    s.stop_profiler(wanted.to_str().unwrap()).unwrap();
+    game.send_event(capture_event(evil.to_str().unwrap(), &data));
+    let Some(Event::ProfilerCapture(files)) = rec.wait(|e| matches!(e, Event::ProfilerCapture(_)))
+    else {
+        unreachable!()
+    };
+    let wanted = wanted.canonicalize().unwrap();
+    let (js, ts) = (
+        files.js_path.unwrap(),
+        files.ts_path.expect("mapped through the esbuild maps"),
+    );
+    assert_eq!(js.parent(), Some(wanted.as_path()));
+    assert_eq!(ts.parent(), Some(wanted.as_path()));
+    let name = |p: &std::path::Path| p.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        name(&js).starts_with("Capture_") && name(&js).ends_with("_JS.cpuprofile"),
+        "{js:?}"
+    );
+    assert!(name(&ts).ends_with("_TS.cpuprofile"), "{ts:?}");
+    assert_eq!(
+        std::fs::read_dir(&evil).unwrap().count(),
+        0,
+        "the game's folder is never written"
+    );
+    assert!(rec.events().iter().any(
+        |e| matches!(e, Event::Output { text, .. } if text.contains("another capture folder"))
+    ));
+    let ts_json: Value = serde_json::from_str(&std::fs::read_to_string(&ts).unwrap()).unwrap();
+    assert_eq!(ts_json["nodes"][0]["callFrame"]["lineNumber"], 3);
+    assert!(
+        ts_json["nodes"][0]["callFrame"]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("main.ts")
+    );
+    assert_eq!(std::fs::read_dir(&wanted).unwrap().count(), 2);
+    // the request is used up: another capture is not written
+    assert_eq!(s.captures_folder(), None);
+    game.send_event(capture_event(wanted.to_str().unwrap(), &data));
+    game.send_event(json!({"type": "NotificationEvent", "message": "after", "logLevel": 1}));
+    rec.wait(|e| matches!(e, Event::Notification { message, .. } if message == "after"))
+        .unwrap();
+    assert_eq!(std::fs::read_dir(&wanted).unwrap().count(), 2);
+    s.close();
+}
+
+#[test]
+fn captures_use_module_mapping_maps() {
+    // a mapped module is looked up in the maps next to its mapped file, by that file's name
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("caps");
+    let rec = Rec::new();
+    let (s, game, _) = attach(
+        MockConfig {
+            version: 8,
+            ..MockConfig::default()
+        },
+        &rec,
+        |c| {
+            c.local_root = fixtures();
+            c.source_map_root = Some(fixtures().join("nowhere"));
+            c.module_mapping.insert(
+                "@mod/main.js".into(),
+                fixtures()
+                    .join("out/main.js")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        },
+    );
+    let mut data = capture_json();
+    data["$vscode"]["locations"][0]["callFrame"]["url"] = json!("@mod/main.js");
+    s.stop_profiler(out.to_str().unwrap()).unwrap();
+    game.send_event(capture_event(out.to_str().unwrap(), &data));
+    let Some(Event::ProfilerCapture(files)) = rec.wait(|e| matches!(e, Event::ProfilerCapture(_)))
+    else {
+        unreachable!()
+    };
+    assert!(files.ts_path.is_some(), "{files:?}");
+    s.close();
+}
+
+fn command_texts(game: &MockGame) -> Vec<String> {
+    game.received()
+        .iter()
+        .filter(|m| m["type"] == "minecraftCommand")
+        .filter_map(|m| {
+            m["command"]["command"]
+                .as_str()
+                .or_else(|| m["command"].as_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn wait_commands(game: &MockGame, n: usize) -> Vec<String> {
+    let end = Instant::now() + T;
+    loop {
+        let c = command_texts(game);
+        if c.len() >= n || Instant::now() > end {
+            return c;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_burst_of_source_changes_reloads_once() {
+    let d = tempfile::tempdir().unwrap();
+    let scripts = d.path().join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(scripts.join("main.js"), "0").unwrap();
+    let rec = Rec::new();
+    let (s, game, _) = attach(
+        MockConfig {
+            version: 8,
+            ..MockConfig::default()
+        },
+        &rec,
+        |c| {
+            c.local_root = scripts.clone();
+            c.working_dir = d.path().to_owned();
+            c.reload = beacon_debugger::reload::ReloadOptions {
+                enabled: true,
+                delay_ms: 250,
+                glob: None,
+            };
+        },
+    );
+    // let the watcher settle, then rewrite the file ten times in a burst
+    std::thread::sleep(Duration::from_millis(300));
+    for i in 1..=10 {
+        std::fs::write(scripts.join("main.js"), format!("{i}")).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let got = wait_commands(&game, 2);
+    assert_eq!(got, ["say §aPerforming Auto-Reload", "reload"]);
+    // and nothing more for a while: one reload for the whole burst
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(command_texts(&game).len(), 2);
+    // a file that is not .js is not a source change
+    std::fs::write(scripts.join("notes.txt"), "x").unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(command_texts(&game).len(), 2);
+    // a later change reloads again
+    std::fs::write(scripts.join("main.js"), "later").unwrap();
+    assert_eq!(wait_commands(&game, 4).len(), 4);
+    s.close();
+}
+
+#[test]
+fn reload_glob_and_old_protocols() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("watched")).unwrap();
+    std::fs::create_dir_all(d.path().join("other")).unwrap();
+    let reload = || beacon_debugger::reload::ReloadOptions {
+        enabled: true,
+        delay_ms: 50,
+        glob: Some("watched/**/*.txt".into()),
+    };
+    // glob relative to the project root; unrelated files do not count
+    let rec = Rec::new();
+    let (s, game, _) = attach(
+        MockConfig {
+            version: 8,
+            ..MockConfig::default()
+        },
+        &rec,
+        |c| {
+            c.working_dir = d.path().to_owned();
+            c.reload = reload();
+        },
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(d.path().join("other/a.txt"), "x").unwrap();
+    std::fs::write(d.path().join("watched/a.js"), "x").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(command_texts(&game).is_empty());
+    std::fs::write(d.path().join("watched/a.txt"), "x").unwrap();
+    assert_eq!(
+        wait_commands(&game, 2),
+        ["say §aPerforming Auto-Reload", "reload"]
+    );
+    s.close();
+    // protocol 3 has no commands: the change is noticed, nothing is sent
+    let rec = Rec::new();
+    let (s, game, _) = attach(
+        MockConfig {
+            version: 3,
+            ..MockConfig::default()
+        },
+        &rec,
+        |c| {
+            c.working_dir = d.path().to_owned();
+            c.reload = reload();
+        },
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(d.path().join("watched/b.txt"), "x").unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(command_texts(&game).is_empty());
+    s.close();
+}
+
+#[test]
+fn a_failed_stop_request_expects_no_capture() {
+    // never attached: the send fails, so no folder is remembered
+    let s = Session::new(Rec::new());
+    assert!(s.stop_profiler("somewhere").is_err());
+    assert_eq!(s.captures_folder(), None);
+}

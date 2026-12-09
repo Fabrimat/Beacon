@@ -6,12 +6,18 @@
 //! (DAP server), `repl` (terminal front end), `config` (attach configuration).
 
 pub mod breakpoints;
+pub mod clock;
 pub mod config;
 pub mod dap;
+pub mod diagnostics;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
+pub mod profiler;
 pub mod protocol;
+pub mod reload;
 pub mod repl;
+pub mod replay;
 pub mod session;
 pub mod sourcemap;
+pub mod stats;
 pub mod wire;

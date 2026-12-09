@@ -35,6 +35,19 @@ pub struct MockConfig {
     pub debugger_responses: HashMap<String, Result<Value, String>>,
     /// Diagnostics tab descriptors sent as a `SchemaEvent` right after the protocol reply.
     pub schema: Option<Vec<Value>>,
+    /// `StatEvent2` messages sent right after the protocol reply (after the schema).
+    pub stat_events: Vec<Value>,
+    /// Answers `stopProfiler` with a `ProfilerCapture` event.
+    pub capture: Option<MockCapture>,
+}
+
+/// The capture a mock game sends when the profiler stops.
+#[derive(Debug, Clone)]
+pub struct MockCapture {
+    /// Base64 `capture_data`.
+    pub data: String,
+    /// `capture_base_path` to claim; `None` echoes the `captures_path` the debugger sent.
+    pub base_path: Option<String>,
 }
 
 impl Default for MockConfig {
@@ -53,6 +66,8 @@ impl Default for MockConfig {
             stop_on_resume: None,
             debugger_responses: HashMap::new(),
             schema: None,
+            stat_events: Vec::new(),
+            capture: None,
         }
     }
 }
@@ -311,6 +326,27 @@ fn answer(cfg: &MockConfig, m: &Mutex<Shared>, msg: &Value) {
         Some("protocol") => {
             if let Some(d) = &cfg.schema {
                 event(m, json!({"type": "SchemaEvent", "descriptors": d}));
+            }
+            for e in &cfg.stat_events {
+                event(m, e.clone());
+            }
+        }
+        Some("stopProfiler") => {
+            if let Some(c) = &cfg.capture {
+                // v8+ sends `captures_path` flat, older versions under `profiler`
+                let p = if msg["profiler"].is_object() {
+                    &msg["profiler"]
+                } else {
+                    msg
+                };
+                let base = c
+                    .base_path
+                    .clone()
+                    .or_else(|| p["captures_path"].as_str().map(str::to_owned));
+                event(
+                    m,
+                    json!({"type": "ProfilerCapture", "capture_base_path": base, "capture_data": c.data}),
+                );
             }
         }
         Some("resume") => stop(cfg, m),

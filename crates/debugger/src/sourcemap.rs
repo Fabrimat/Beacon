@@ -552,7 +552,7 @@ impl ParsedMap {
 
 /// Lenient base64 decoding (like Node's `Buffer.from(s, 'base64')`): url-safe alphabet accepted,
 /// unknown characters skipped, decoding stops at the first `=`.
-fn base64_decode_lenient(s: &str) -> Vec<u8> {
+pub(crate) fn base64_decode_lenient(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0u32);
     for c in s.bytes() {

@@ -9,8 +9,12 @@
 
 use crate::breakpoints::{self, Handler, Prepared, SourceBreakpoint};
 use crate::config::AttachConfig;
+use crate::diagnostics::DiagnosticsTabDescriptor;
+use crate::profiler::{self, CaptureFiles};
 use crate::protocol::{self, Capabilities, GameEvent, Incoming, LogLevel, Outgoing, Plugin};
+use crate::reload::{self, SourceWatcher};
 use crate::sourcemap::{Position, SourceMaps};
+use crate::stats::{StatMessage, StatsProvider};
 use crate::wire;
 use beacon_engine::debug::Mode;
 use serde_json::{Value, json};
@@ -65,10 +69,11 @@ pub enum Event {
     Terminated {
         reason: String,
     },
-    /// `StatEvent2`, raw.
+    /// `StatEvent2`, raw. The session's [`StatsProvider`] (see [`Session::stats`]) has already
+    /// flattened it for its listeners.
     Stats(Value),
-    /// `ProfilerCapture`, raw.
-    ProfilerCapture(Value),
+    /// A profiler capture was written: the files, in the folder given to `stop_profiler`.
+    ProfilerCapture(CaptureFiles),
     /// The diagnostics tab descriptors changed (`SchemaEvent`, v9+); empty when the session
     /// clears them (attach, termination).
     Schema(Vec<Value>),
@@ -134,8 +139,10 @@ struct State {
     listener: Option<ListenHandle>,
     /// Connect mode: the connected socket until `start` hands it to the reader.
     connected_stream: Option<TcpStream>,
-    /// Watches `sourceMapRoot` for `.map` / `.js` changes (upstream's source file watcher).
-    watcher: Option<notify::RecommendedWatcher>,
+    /// Watches the source files (upstream's source file watcher): see `reload`.
+    watcher: Option<SourceWatcher>,
+    /// Where the user asked for captures (`stop_profiler`); the only place they are written.
+    captures_dir: Option<PathBuf>,
     /// Diagnostics tab descriptors from the last `SchemaEvent`.
     schema: Vec<Value>,
 }
@@ -165,6 +172,8 @@ struct Inner {
     maps: Mutex<Maps>,
     /// Set by the watcher: the source maps changed on disk and the cache must go.
     maps_dirty: Arc<AtomicBool>,
+    /// Receives every `StatEvent2` and `SchemaEvent`.
+    stats: Arc<StatsProvider>,
     breakpoints: Mutex<Option<Handler>>,
     /// The reader thread and a channel that disconnects when it ends (for a bounded join).
     reader: Mutex<Option<(JoinHandle<()>, mpsc::Receiver<()>)>>,
@@ -214,6 +223,7 @@ impl Session {
                     listener: None,
                     connected_stream: None,
                     watcher: None,
+                    captures_dir: None,
                     schema: Vec::new(),
                 }),
                 writer: Mutex::new(None),
@@ -224,6 +234,7 @@ impl Session {
                 seq: AtomicU64::new(0),
                 maps: Mutex::new(Maps::new((PathBuf::new(), None, None, false))),
                 maps_dirty: Arc::new(AtomicBool::new(false)),
+                stats: Arc::new(StatsProvider::new("Live", "minecraftDiagnosticsLive")),
                 breakpoints: Mutex::new(None),
                 reader: Mutex::new(None),
                 closed: AtomicBool::new(false),
@@ -508,10 +519,18 @@ impl Session {
                 f.event(Event::Notification { message, level })
             }
             GameEvent::Protocol(p) => self.handshake(p),
-            GameEvent::Stat(v) => f.event(Event::Stats(v)),
-            GameEvent::ProfilerCapture(v) => f.event(Event::ProfilerCapture(v)),
+            GameEvent::Stat(v) => {
+                if let Some(m) = StatMessage::from_value(&v) {
+                    self.inner.stats.set_stats(&m);
+                }
+                f.event(Event::Stats(v));
+            }
+            GameEvent::ProfilerCapture(v) => self.handle_capture(&v),
             GameEvent::Schema(d) => {
                 lock(&self.inner.state).schema = d.clone();
+                self.inner
+                    .stats
+                    .set_schema(DiagnosticsTabDescriptor::list_from_values(&d));
                 f.event(Event::Schema(d));
             }
         }
@@ -521,6 +540,7 @@ impl Session {
     fn clear_schema(&self) {
         let had = !std::mem::take(&mut lock(&self.inner.state).schema).is_empty();
         if had {
+            self.inner.stats.clear_schema();
             self.inner.frontend.event(Event::Schema(Vec::new()));
         }
     }
@@ -634,10 +654,7 @@ impl Session {
         *lock(&self.inner.breakpoints) = Some(Handler::for_version(
             Capabilities::for_version(version).supports_breakpoints_as_request,
         ));
-        let watcher = config
-            .source_map_root
-            .as_deref()
-            .and_then(|r| watch_maps(r, self.inner.maps_dirty.clone()));
+        let watcher = self.start_watcher(&config);
         lock(&self.inner.state).watcher = watcher;
         self.inner.frontend.event(Event::Initialized);
     }
@@ -1024,14 +1041,155 @@ impl Session {
         })
     }
 
+    /// Asks the game to stop profiling and send its capture. `captures_path` is sent as is and
+    /// remembered as the one folder captures are written into (relative to the working folder
+    /// if relative): the game's own `capture_base_path` is never written to. The folder is
+    /// created when the capture arrives; front ends can make it earlier with
+    /// [`profiler::prepare_captures_dir`] to fail early.
     pub fn stop_profiler(&self, captures_path: &str) -> Result<(), String> {
         let target_module_uuid = self.target();
         let version = self.version();
-        self.send(Outgoing::StopProfiler {
+        {
+            let mut st = lock(&self.inner.state);
+            let dir = st.config.working_dir.join(captures_path);
+            st.captures_dir = Some(dir);
+        }
+        let sent = self.send(Outgoing::StopProfiler {
             captures_path: captures_path.into(),
             target_module_uuid,
             version,
-        })
+        });
+        if sent.is_err() {
+            // nothing was asked of the game, so nothing is expected back
+            lock(&self.inner.state).captures_dir = None;
+        }
+        sent
+    }
+
+    /// The folder the next capture will be written into: set by `stop_profiler`, used up by
+    /// the capture it asked for.
+    pub fn captures_folder(&self) -> Option<PathBuf> {
+        lock(&self.inner.state).captures_dir.clone()
+    }
+
+    /// The game's profiler capture: written as `Capture_<time>_JS.cpuprofile` (and `_TS`) into
+    /// the folder of the last `stop_profiler`, whatever folder the game names. Without such a
+    /// request nothing is written.
+    fn handle_capture(&self, v: &Value) {
+        // one request, one capture: a later unsolicited capture finds no folder
+        let Some(dir) = lock(&self.inner.state).captures_dir.take() else {
+            return self.notify(
+                "Ignored a profiler capture: no captures folder was requested (stop the profiler with a folder).",
+                LogLevel::Warn,
+                true,
+            );
+        };
+        let Some(data) = v["capture_data"].as_str() else {
+            return self.notify(
+                "Ignored a profiler capture without data.",
+                LogLevel::Warn,
+                true,
+            );
+        };
+        let dir = match profiler::prepare_captures_dir(&dir) {
+            Ok(d) => d,
+            Err(e) => {
+                return self.notify(
+                    format!("Failed to write to temp file: {e}"),
+                    LogLevel::Error,
+                    true,
+                );
+            }
+        };
+        if let Some(g) = v["capture_base_path"].as_str()
+            && !profiler::same_folder(g, &dir)
+        {
+            self.log(
+                format!(
+                    "The game named another capture folder [{g}]; writing into the requested one [{}].",
+                    dir.display()
+                ),
+                LogLevel::Warn,
+            );
+        }
+        let now = crate::clock::Utc::now();
+        let r = {
+            let mut maps = self.maps();
+            profiler::write_capture(&dir, data, &now, |url, line, column| {
+                let (m, name) = maps.for_frame(url);
+                profiler::lookup_with(m, &name, line, column)
+            })
+        };
+        match r {
+            Ok(files) => self.inner.frontend.event(Event::ProfilerCapture(files)),
+            Err(e) => self.notify(e, LogLevel::Error, true),
+        }
+    }
+
+    /// The provider every `StatEvent2` and `SchemaEvent` of this session goes through: add a
+    /// listener to follow the game's statistics. Listeners run on the reader thread.
+    pub fn stats(&self) -> Arc<StatsProvider> {
+        self.inner.stats.clone()
+    }
+
+    /// Starts the source watcher the attach configuration asks for (see `reload`).
+    fn start_watcher(&self, config: &AttachConfig) -> Option<SourceWatcher> {
+        let opts = &config.reload;
+        let plan = |o: &reload::ReloadOptions| {
+            reload::plan(
+                o,
+                &config.working_dir,
+                config.source_map_root.as_deref(),
+                &config.local_root,
+            )
+        };
+        let planned = plan(opts).or_else(|e| {
+            self.log(format!("{e}; ignoring it."), LogLevel::Warn);
+            plan(&reload::ReloadOptions {
+                glob: None,
+                ..opts.clone()
+            })
+        });
+        let plan = planned.ok().flatten()?;
+        let dirty = self.inner.maps_dirty.clone();
+        let weak = Arc::downgrade(&self.inner);
+        let enabled = opts.enabled;
+        let watcher = reload::watch(
+            plan,
+            Duration::from_millis(opts.delay_ms),
+            move || dirty.store(true, Ordering::SeqCst),
+            move || {
+                let Some(inner) = weak.upgrade() else { return };
+                let me = Session { inner };
+                // always drop the source map cache, and optionally reload the game
+                me.inner.maps_dirty.store(true, Ordering::SeqCst);
+                if enabled {
+                    me.auto_reload();
+                }
+            },
+        );
+        match watcher {
+            Ok(w) => Some(w),
+            Err(e) => {
+                self.log(
+                    format!("Failed to watch the source files: {e}."),
+                    LogLevel::Warn,
+                );
+                None
+            }
+        }
+    }
+
+    /// Upstream's reload after a source change: `say` then `reload`, which needs commands.
+    fn auto_reload(&self) {
+        if !self.capabilities().supports_commands {
+            return;
+        }
+        for c in reload::RELOAD_COMMANDS {
+            if self.run_command(c).is_err() {
+                return;
+            }
+        }
     }
 
     /// Sets the breakpoints of one original source; the statuses are DAP `Breakpoint`s for
@@ -1263,25 +1421,6 @@ fn js_locations(s: &str) -> Vec<JsLocation> {
         i += 1;
     }
     out
-}
-
-/// Upstream's source map watcher (`**/*.{map,js}` under `sourceMapRoot`): any change marks the
-/// cache dirty; the next lookup clears it. `None` when the folder cannot be watched.
-fn watch_maps(root: &Path, dirty: Arc<AtomicBool>) -> Option<notify::RecommendedWatcher> {
-    use notify::Watcher;
-    let mut w = notify::recommended_watcher(move |r: notify::Result<notify::Event>| {
-        let hit = r.is_ok_and(|e| {
-            e.paths
-                .iter()
-                .any(|p| p.extension().is_some_and(|x| x == "map" || x == "js"))
-        });
-        if hit {
-            dirty.store(true, Ordering::SeqCst);
-        }
-    })
-    .ok()?;
-    w.watch(root, notify::RecursiveMode::Recursive).ok()?;
-    Some(w)
 }
 
 /// Whether any entry under `dir` (recursive, symlinks not followed) ends with `ext`.
