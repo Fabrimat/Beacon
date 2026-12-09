@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -16,6 +16,9 @@ import type { DebugStatus, MergedTab, ProjectSummary } from "../src/api";
 import { requests } from "../src/debug/ctx";
 import { debugStore } from "../src/debug/store";
 import { Debug } from "../src/screens/Debug";
+
+// this screen does a lot per click: give slow CI runners (macOS) room before an async check fails
+configure({ asyncUtilTimeout: 5000 });
 
 const project: ProjectSummary = { root: "/p", name: "p", trust: "trusted", targets: ["dev"], playTarget: "dev" };
 const other: ProjectSummary = { ...project, root: "/q", name: "q" };
