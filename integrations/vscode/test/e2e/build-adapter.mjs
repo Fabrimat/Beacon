@@ -11,9 +11,10 @@ import { createRequire } from "node:module";
 const here = dirname(fileURLToPath(import.meta.url));
 const work = resolve(here, "../../.e2e");
 const src = join(work, "minecraft-debugger");
-// Upstream HEAD the architecture notes were verified against (c54af36, 2026-10-13), pinned by its full
-// SHA: a branch or short ref could move or collide. An override must also be a full SHA.
-const COMMIT = process.env.MC_DEBUGGER_COMMIT ?? "c54af36ee21c21874091e194ecd3c89dfb109060";
+// The minecraft-debugger v1.61.0 release (ac0b589, 2026-11-10; contains c54af36, which the
+// architecture notes were verified against), pinned by its full SHA: a tag or branch could move.
+// An override must also be a full SHA.
+const COMMIT = process.env.MC_DEBUGGER_COMMIT ?? "ac0b5899d6a845dd893ebded7f6d39ec23702103";
 if (!/^[0-9a-f]{40}$/.test(COMMIT)) throw new Error("MC_DEBUGGER_COMMIT must be a full 40-character commit SHA");
 // argv arrays, no shell (paths with spaces). npm is a .cmd shim on Windows, which cannot be spawned
 // without a shell, so run its JS entry point with this node instead.

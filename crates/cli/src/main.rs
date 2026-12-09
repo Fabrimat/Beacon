@@ -102,6 +102,11 @@ enum Cmd {
     Serve(serve::ServeArgs),
     /// Print the resolved minecraft-js debug configuration of a dev target and output.
     DebugConfig(debug::DebugArgs),
+    /// Script debugger: a DAP server for any editor (`dap`) or a terminal session (`attach`).
+    Debug {
+        #[command(subcommand)]
+        cmd: debug::DebugCmd,
+    },
     /// Convert a Regolith project (ModularMC, system_template) into a Beacon project, once.
     Migrate(migrate::MigrateArgs),
     /// Add an entity, item, block, or module from the convention templates.
@@ -395,6 +400,7 @@ fn main() {
         Cmd::Mcp(a) => serve::mcp(&o, &a),
         Cmd::Serve(a) => serve::run(&o, &a),
         Cmd::DebugConfig(a) => debug::run(&o, &a),
+        Cmd::Debug { cmd } => debug::debug(&o, &cmd),
         Cmd::Migrate(a) => migrate::run(&o, &a),
         Cmd::Add {
             kind,

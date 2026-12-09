@@ -1,12 +1,14 @@
 //! `beacon debug-config` (6.6): prints the resolved `minecraft-js` attach configuration of a
 //! dev target/output, for editors other than VS Code (whose extension resolves it itself).
+//! `beacon debug dap|attach`: Beacon's own debugger (crates/debugger) on DAP or a terminal.
 
 use super::{Opts, print_diags};
-use beacon_engine::config::Artifact;
+use beacon_debugger::config::{AttachConfig, Explicit, normalize};
+use beacon_debugger::{dap, repl};
 use beacon_engine::debug::{self, Mode};
 use beacon_engine::diag::{Diagnostic, exit};
-use beacon_engine::lock::Lockfile;
-use beacon_engine::route;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 #[derive(clap::Args)]
 pub struct DebugArgs {
@@ -39,43 +41,166 @@ pub fn run(o: &Opts, a: &DebugArgs) -> i32 {
 }
 
 fn resolve(o: &Opts, a: &DebugArgs) -> Result<debug::LaunchConfig, Vec<Diagnostic>> {
-    let cfg = route::load(&o.project)?;
-    let target = a
-        .target
-        .clone()
-        .or_else(|| {
-            cfg.beacon
-                .targets
-                .iter()
-                .find(|(_, t)| t.artifact == Artifact::Dev)
-                .map(|(id, _)| id.clone())
-        })
-        .unwrap_or_else(|| "dev".into());
-    let output = a.output.clone().unwrap_or_else(|| {
-        cfg.beacon
-            .outputs
-            .first()
-            .map_or_else(|| "main".into(), |o| o.id.clone())
-    });
-    // frozen: reading the lockfile must never write it
-    let lock = Lockfile::ensure(
-        &o.project,
-        &cfg,
-        std::slice::from_ref(&output),
-        &[],
-        &[],
-        true,
-    )
-    .map_err(|d| vec![d])?;
     let mode = if a.mode == "listen" {
         Mode::Listen
     } else {
         Mode::Connect
     };
-    let mut c = debug::launch_config(&o.project, &cfg, &lock, &target, &output, mode)
-        .map_err(|d| vec![d])?;
+    let mut c = debug::resolve(&o.project, a.target.as_deref(), a.output.as_deref(), mode)?;
     if a.absolute {
         c.absolutize(&o.project);
     }
     Ok(c)
+}
+
+/// `beacon debug`: Beacon's own script debugger (crates/debugger).
+#[derive(clap::Subcommand)]
+pub enum DebugCmd {
+    /// DAP server for any DAP client: stdio, or TCP with `--port` (`0` prints `DAP_PORT=<port>`).
+    Dap(DapArgs),
+    /// Attach to the game and debug from the terminal (commands on stdin; `help` lists them).
+    Attach(Box<AttachArgs>),
+}
+
+#[derive(clap::Args)]
+pub struct DapArgs {
+    /// Serve DAP on this TCP port instead of stdio (connections one after another).
+    #[arg(long)]
+    port: Option<u16>,
+    /// Address to serve DAP on with `--port`.
+    #[arg(long, default_value = "127.0.0.1")]
+    host: String,
+}
+
+#[derive(clap::Args)]
+pub struct AttachArgs {
+    /// Dev target whose debug mirror and module UUID to use (default: the first dev target).
+    #[arg(long)]
+    target: Option<String>,
+    /// Output whose debug mirror and module UUID to use (default: the first output).
+    #[arg(long)]
+    output: Option<String>,
+    /// `connect` (to a listening game) or `listen` (for `/script debugger connect`).
+    #[arg(long, value_parser = ["connect", "listen"])]
+    mode: Option<String>,
+    /// Host to connect to (default `localhost`, or the project's).
+    #[arg(long)]
+    host: Option<String>,
+    /// Game debugger port (default 19144).
+    #[arg(long)]
+    port: Option<u16>,
+    /// Address to listen on in `listen` mode (default 127.0.0.1; set it for a remote game).
+    #[arg(long, value_name = "address")]
+    listen_address: Option<String>,
+    /// Passcode, when the game asks for one.
+    #[arg(long)]
+    passcode: Option<String>,
+    /// Script module UUID to debug.
+    #[arg(long, value_name = "uuid")]
+    target_module_uuid: Option<String>,
+    /// Local root of the scripts (no source maps).
+    #[arg(long, value_name = "dir")]
+    local_root: Option<PathBuf>,
+    /// Folder with the source maps.
+    #[arg(long, value_name = "dir")]
+    source_map_root: Option<PathBuf>,
+    /// Folder with the generated scripts, if not the source map folder.
+    #[arg(long, value_name = "dir")]
+    generated_source_root: Option<PathBuf>,
+}
+
+pub fn debug(o: &Opts, cmd: &DebugCmd) -> i32 {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let project = normalize(&cwd.join(&o.project));
+    match cmd {
+        DebugCmd::Dap(a) => match a.port {
+            None => {
+                dap::serve_stdio(project);
+                exit::OK
+            }
+            Some(port) => {
+                let r = dap::serve_tcp(&a.host, port, project, |addr| {
+                    if !addr.ip().is_loopback() {
+                        eprintln!(
+                            "warning: the DAP server listens on {addr}, reachable from other machines. \
+                             Nothing authenticates DAP clients: anyone who can connect can attach \
+                             the debugger and run game commands. Prefer 127.0.0.1."
+                        );
+                    }
+                    if port == 0 {
+                        println!("DAP_PORT={}", addr.port());
+                        let _ = std::io::stdout().flush();
+                    }
+                });
+                match r {
+                    Ok(()) => exit::OK,
+                    Err(e) => {
+                        eprintln!("error: DAP server on {}:{port}: {e}", a.host);
+                        exit::INTERNAL
+                    }
+                }
+            }
+        },
+        DebugCmd::Attach(a) => attach(a, project, &cwd),
+    }
+}
+
+fn attach(a: &AttachArgs, project: PathBuf, cwd: &Path) -> i32 {
+    let mut c = AttachConfig::new(project.clone());
+    let abs = |p: &PathBuf| normalize(&cwd.join(p));
+    if a.mode.as_deref() == Some("listen") {
+        c.mode = Mode::Listen;
+    }
+    if let Some(h) = &a.host {
+        c.host = h.clone();
+    }
+    if let Some(p) = a.port {
+        c.port = p;
+    }
+    if let Some(l) = &a.listen_address {
+        c.listen_address = l.clone();
+    }
+    c.passcode = a.passcode.clone();
+    if let Some(u) = &a.target_module_uuid {
+        if !beacon_debugger::protocol::is_uuid(u) {
+            eprintln!("error: --target-module-uuid {u:?} is not a UUID");
+            return exit::USAGE;
+        }
+        c.set_target(Some(u));
+    }
+    c.local_root = a.local_root.as_ref().map(abs).unwrap_or_default();
+    c.source_map_root = a.source_map_root.as_ref().map(abs);
+    c.generated_source_root = a.generated_source_root.as_ref().map(abs);
+    let explicit = Explicit {
+        local_root: a.local_root.is_some(),
+        source_map_root: a.source_map_root.is_some(),
+        generated_source_root: a.generated_source_root.is_some(),
+        target: a.target_module_uuid.is_some(),
+        port: a.port.is_some(),
+        mode: a.mode.is_some(),
+        host: a.host.is_some(),
+    };
+    let r = c.apply_project(
+        &project,
+        a.target.as_deref(),
+        a.output.as_deref(),
+        &explicit,
+    );
+    match r {
+        Ok(()) => {}
+        // asked for a target/output: it must resolve
+        Err(e) if a.target.is_some() || a.output.is_some() => {
+            eprintln!("error: {e}");
+            return exit::USAGE;
+        }
+        // otherwise the project defaults are a convenience
+        Err(_) if a.local_root.is_none() && a.source_map_root.is_none() => {
+            eprintln!(
+                "note: no Beacon dev target resolved in {}: debugging without source maps",
+                project.display()
+            );
+        }
+        Err(_) => {}
+    }
+    repl::run_stdio(c, cwd)
 }

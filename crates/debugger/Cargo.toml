@@ -1,0 +1,25 @@
+[package]
+name = "beacon-debugger"
+description = "Beacon script debugger: game wire protocol client, source maps, DAP server"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[features]
+# `mock`: a scriptable game endpoint for tests and `examples/mock_game.rs`
+mock = []
+
+[dependencies]
+beacon-engine = { path = "../engine" }
+# source map watcher (same crate and version as beacon-serve)
+notify = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[[example]]
+name = "mock_game"
+required-features = ["mock"]
