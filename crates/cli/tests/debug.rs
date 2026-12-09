@@ -95,7 +95,12 @@ fn repl_cannot_prompt_on_a_pipe() {
     .unwrap();
     let o = attach(d.path(), &game, &["--passcode", "pw"], "q\n");
     assert_eq!(o.status.code(), Some(0));
-    assert_eq!(game.received()[0]["passcode"], "pw");
+    let reply = game
+        .wait_for(std::time::Duration::from_secs(5), |m| {
+            m["type"] == "protocol"
+        })
+        .expect("no protocol reply");
+    assert_eq!(reply["passcode"], "pw");
 }
 
 #[test]

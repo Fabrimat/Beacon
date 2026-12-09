@@ -716,7 +716,10 @@ mod tests {
             text.contains("attached (protocol 7, target aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)"),
             "{text}"
         );
-        let reply = game.received()[0].clone();
+        // the mock records on its own thread: wait for the protocol reply
+        let reply = game
+            .wait_for(Duration::from_secs(5), |m| m["type"] == "protocol")
+            .expect("no protocol reply");
         assert_eq!(reply["passcode"], "pw");
     }
 }

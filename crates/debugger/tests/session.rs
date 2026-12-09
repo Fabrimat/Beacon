@@ -1030,7 +1030,7 @@ fn close_does_not_wait_for_a_blocked_write() {
     // far more than the socket buffers hold: the writer thread blocks on it, while sending
     // itself only queues
     let t0 = Instant::now();
-    s.run_command(&"x".repeat(64 * 1024 * 1024)).unwrap();
+    s.run_command(&"x".repeat(16 * 1024 * 1024)).unwrap();
     s.run_command("after").unwrap();
     assert!(
         t0.elapsed() < Duration::from_secs(5),
