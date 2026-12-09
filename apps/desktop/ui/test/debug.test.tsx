@@ -150,7 +150,7 @@ describe("session status", () => {
     emit("beacon://debug-status", connected());
     await waitFor(() => expect(reload().disabled).toBe(false));
     await userEvent.click(reload());
-    expect(calls("debug_reload")).toHaveLength(1);
+    await waitFor(() => expect(calls("debug_reload")).toHaveLength(1));
   });
 });
 
@@ -209,11 +209,11 @@ describe("commands and shortcuts", () => {
     await waitFor(() => expect(run().disabled).toBe(false));
     await userEvent.type(screen.getByLabelText("Command"), "/say hi");
     await userEvent.click(run());
-    expect(calls("debug_command")).toEqual([{ command: "/say hi" }]);
+    await waitFor(() => expect(calls("debug_command")).toEqual([{ command: "/say hi" }]));
     await userEvent.clear(screen.getByLabelText("Command"));
     await userEvent.click(run());
     expect(await screen.findByText("Command cannot be empty.")).toBeTruthy();
-    expect(calls("debug_command")).toHaveLength(1);
+    await waitFor(() => expect(calls("debug_command")).toHaveLength(1));
   });
 
   it("keeps shortcuts per project, across mounts", async () => {
@@ -240,7 +240,7 @@ describe("commands and shortcuts", () => {
     expect(calls("debug_command")).toHaveLength(0);
     await userEvent.type(screen.getByLabelText("Shortcut 1"), "weather clear");
     await userEvent.click(screen.getByRole("button", { name: "Run shortcut 1" }));
-    expect(calls("debug_command")).toEqual([{ command: "weather clear" }]);
+    await waitFor(() => expect(calls("debug_command")).toEqual([{ command: "weather clear" }]));
     await userEvent.click(screen.getByRole("button", { name: "Delete shortcut 1" }));
     expect(screen.queryByLabelText("Shortcut 1")).toBeNull();
     expect(JSON.parse(localStorage.getItem("beacon.debug.shortcuts:/p")!)).toEqual([]);
@@ -278,10 +278,10 @@ describe("script profiler", () => {
     await mount();
     const toggle = async () => screen.findByRole("button", { name: /(Start|Stop) Profiler/ });
     await userEvent.click(await toggle());
-    expect(calls("debug_profiler_start")).toHaveLength(1);
+    await waitFor(() => expect(calls("debug_profiler_start")).toHaveLength(1));
     expect(await screen.findByRole("button", { name: "Stop Profiler" })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Stop Profiler" }));
-    expect(calls("debug_profiler_stop")).toEqual([{ root: "/p", dir: null }]);
+    await waitFor(() => expect(calls("debug_profiler_stop")).toEqual([{ root: "/p", dir: null }]));
     // the button is back at once, whether or not a capture arrives
     expect(screen.getByRole("button", { name: "Start Profiler" })).toBeTruthy();
     files = [cap("Capture_2.cpuprofile"), cap("Capture_1.cpuprofile")];
@@ -296,7 +296,9 @@ describe("script profiler", () => {
     // delete
     files = [cap("Capture_2.cpuprofile")];
     await userEvent.click(within(list).getByRole("button", { name: "Delete Capture_1.cpuprofile" }));
-    expect(calls("debug_capture_delete")).toEqual([{ root: "/p", dir: null, name: "Capture_1.cpuprofile" }]);
+    await waitFor(() =>
+      expect(calls("debug_capture_delete")).toEqual([{ root: "/p", dir: null, name: "Capture_1.cpuprofile" }]),
+    );
     await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(1));
   });
 
@@ -313,7 +315,7 @@ describe("script profiler", () => {
     await waitFor(() => expect(calls("debug_captures").pop()).toEqual({ root: "/p", dir: "caps/one" }));
     await userEvent.click(btn());
     await userEvent.click(await screen.findByRole("button", { name: "Stop Profiler" }));
-    expect(calls("debug_profiler_stop")).toEqual([{ root: "/p", dir: "caps/one" }]);
+    await waitFor(() => expect(calls("debug_profiler_stop")).toEqual([{ root: "/p", dir: "caps/one" }]));
     // the folder is kept for this project, not for another
     first.unmount();
     const second = await mount(project);
@@ -404,7 +406,7 @@ describe("diagnostics view", () => {
     // the tabs are synced to the game with everything off
     await waitFor(() => expect(calls("debug_tabs_sync")).toEqual([{ states: { World: false, Mine: false } }]));
     await userEvent.click(screen.getByRole("button", { name: "Enable World" }));
-    expect(calls("debug_tab_active")).toEqual([{ tab: "World", active: true }]);
+    await waitFor(() => expect(calls("debug_tab_active")).toEqual([{ tab: "World", active: true }]));
     await waitFor(() => expect(screen.queryByText("Enable this tab to start receiving its diagnostics data.")).toBeNull());
     expect(JSON.parse(localStorage.getItem("beacon.debug.tabStates")!)).toEqual({ World: true });
     expect(screen.getByRole("button", { name: "Disable World" })).toBeTruthy();
@@ -639,7 +641,7 @@ describe("diagnostics view", () => {
     const table = await screen.findByRole("region", { name: "My table" });
     await waitFor(() => expect(within(table).getByText("Apple")).toBeTruthy());
     await userEvent.click(within(table).getByRole("button", { name: "Export CSV" }));
-    expect(calls("debug_export_csv")).toEqual([{ root: "/p", name: "My table", headers: ["Item", "Count", "Size"], rows: [["Apple", "9", "20"]] }]);
+    await waitFor(() => expect(calls("debug_export_csv")).toEqual([{ root: "/p", name: "My table", headers: ["Item", "Count", "Size"], rows: [["Apple", "9", "20"]] }]));
     expect(await within(table).findByText(/Exported diagnostics data to \/p\/\.beacon\/exports\/my-table/)).toBeTruthy();
   });
 
@@ -710,7 +712,7 @@ describe("entity systems", () => {
     await userEvent.selectOptions(screen.getByLabelText("Filter Mode"), "filter-by-single-entity");
     await waitFor(() => expect(calls("debug_request").filter((c) => (c as { request: string }).request === "Start Entity System Profiler").length).toBe(2));
     await userEvent.selectOptions(await screen.findByLabelText("Entity"), "12");
-    expect(calls("debug_request").pop()).toEqual({ request: "Filter Single Entity System Profiler", args: { target: "server", entityIds: ["12"] } });
+    await waitFor(() => expect(calls("debug_request").pop()).toEqual({ request: "Filter Single Entity System Profiler", args: { target: "server", entityIds: ["12"] } }));
   });
 
   it("exports the entity-system matrix through the app, which keeps the CSV to itself", async () => {
@@ -726,10 +728,10 @@ describe("entity systems", () => {
     const dlg = await screen.findByRole("dialog", { name: /Export Entity System Matrix CSV/ });
     await userEvent.click(within(dlg).getByLabelText("Group Entities"));
     await userEvent.click(within(dlg).getByRole("button", { name: "Export CSV" }));
-    expect(calls("debug_export_matrix")).toEqual([{ root: "/p", target: "server", groupEntities: true, groupSystems: false }]);
+    await waitFor(() => expect(calls("debug_export_matrix")).toEqual([{ root: "/p", target: "server", groupEntities: true, groupSystems: false }]));
     expect(await screen.findByText(/Exported diagnostics data to \/p\/\.beacon\/exports\/entity-system-profiler-/)).toBeTruthy();
     // no CSV came through a generic request
-    expect(calls("debug_request").map((c) => (c as { request: string }).request)).toEqual(["Start Entity System Profiler"]);
+    await waitFor(() => expect(calls("debug_request").map((c) => (c as { request: string }).request)).toEqual(["Start Entity System Profiler"]));
   });
 
   it("draws a trend per row, grouped trends, and an expandable trend chart with the details", async () => {
@@ -802,7 +804,7 @@ describe("entity systems", () => {
     await userEvent.click(start);
     await waitFor(() => expect(start.disabled).toBe(true));
     await userEvent.click(start);
-    expect(calls("debug_request")).toHaveLength(1);
+    await waitFor(() => expect(calls("debug_request")).toHaveLength(1));
     release({ request: "Start CPU Profiler", status: "failure", response: null, error: "no player" });
     expect(await screen.findByText("Client failure")).toBeTruthy();
     expect(screen.getByText("Failed: no player")).toBeTruthy();
@@ -816,7 +818,7 @@ describe("replay", () => {
     await mount();
     await userEvent.type(screen.getByLabelText("Replay file"), "/r/a.mcstats");
     await userEvent.click(screen.getByRole("button", { name: "Open Diagnostic Replay" }));
-    expect(calls("debug_replay_open")).toEqual([{ path: "/r/a.mcstats" }]);
+    await waitFor(() => expect(calls("debug_replay_open")).toEqual([{ path: "/r/a.mcstats" }]));
     const views = await screen.findByRole("tablist", { name: "Diagnostics views" });
     expect(within(views).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Live", "a.mcstats"]);
     const controls = await screen.findByRole("group", { name: "Replay controls" });
@@ -857,7 +859,7 @@ describe("replay", () => {
 
     // closing it
     await userEvent.click(screen.getByRole("button", { name: "Close a.mcstats" }));
-    expect(calls("debug_replay_close")).toEqual([{ id: "/r/a.mcstats" }]);
+    await waitFor(() => expect(calls("debug_replay_close")).toEqual([{ id: "/r/a.mcstats" }]));
     await waitFor(() => expect(screen.queryByRole("group", { name: "Replay controls" })).toBeNull());
   });
 
