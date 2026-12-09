@@ -67,7 +67,15 @@ jobs:
           key: tauri-cli-2.12.3-${{ runner.os }}
       - name: Install the Tauri CLI
         if: steps.tauri-cli.outputs.cache-hit != 'true'
-        run: cargo install tauri-cli --locked --version 2.12.3
+        shell: bash
+        # rust-cache may already have restored the binary into ~/.cargo/bin: keep it when it is
+        # the pinned version, otherwise replace it
+        run: |
+          if cargo tauri --version 2>/dev/null | grep -q '2\.12\.3'; then
+            echo "tauri-cli 2.12.3 already installed"
+          else
+            cargo install tauri-cli --locked --version 2.12.3 --force
+          fi
 
       - name: Install UI dependencies
         working-directory: apps/desktop
