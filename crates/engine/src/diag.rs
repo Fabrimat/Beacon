@@ -325,6 +325,10 @@ codes! {
     /// files or bytes, block or expression nesting). Templates run untrusted, so every limit
     /// is an error, never a truncated output.
     TemplateLimit = "BCN0222", Error;
+    /// A package variant ships a file one of its `forbid` globs matches (BACKLOG B11). The
+    /// variant's artifacts are not written: add the path to the variant's `exclude`, or move
+    /// the content to a module the variant does not build.
+    VariantForbidden = "BCN0230", Error;
     /// Internal error; please report it.
     Internal = "BCN0999", Error;
 }

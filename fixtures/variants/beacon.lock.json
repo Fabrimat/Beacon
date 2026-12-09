@@ -1,0 +1,31 @@
+{
+  "bundler": "esbuild 0.28.2",
+  "canonicalVersion": 1,
+  "outputs": {
+    "main": {
+      "editions": {
+        "bedrock": {
+          "BP": {
+            "header": "1c672007-aead-4683-8505-1b08f03841a9",
+            "module": "c381871d-0568-4a31-8df7-c00cde9d4cad"
+          },
+          "RP": {
+            "header": "5f717b7c-1ac7-4510-81ca-15e746a47e5f",
+            "module": "bbf170c2-c793-47b0-910f-19deb5fac219"
+          }
+        }
+      },
+      "scriptModule": "7b32dd59-6096-48b7-9ad3-04ac5f1f531b"
+    }
+  },
+  "worlds": {
+    "worlds/main": {
+      "editions": {
+        "bedrock": {
+          "header": "f7b1aa12-d77d-4e5c-9cdc-59f6345993d3",
+          "module": "fd428424-b194-44dc-81e7-1b4e61f641c8"
+        }
+      }
+    }
+  }
+}

@@ -241,6 +241,8 @@ Generated, committed, not hand-edited. Holds:
   that way); world template header UUIDs stay per edition (separate store products).
 - Script module UUID per output (used as the debugger's `targetModuleUuid`).
 - Last released version and content hash per pack (each BP, RP, world template, skin pack).
+- Release records of package variants (`variants.<seed>`, BACKLOG B11, 14.7); their UUIDs are
+  derived, never stored.
 - Resolved plugin sources (git URL + full commit SHA + content hash, 5.10) and schema set version.
 - `canonicalVersion` (version of the canonical JSON writer) and the bundler name + version.
   Changing either changes content hashes, so it is an explicit `beacon migrate` step, never a
@@ -357,6 +359,7 @@ scripts, and functions, plus new content depending on all of them).
   `%APPDATA%/Minecraft Education Edition/games/com.mojang`), detected by the setup wizard.
 - `embedPacks: false` warns when the world references packs that will be missing.
 - `beacon build --all` evaluates the shared graph once, then the per-target tail only.
+- `variants`: package variants built next to the target (BACKLOG B11, 14.7).
 
 ### 4.5 Upstream RFC
 
@@ -1562,6 +1565,42 @@ Text generation for `.mcfunction` ([BACKLOG B10](BACKLOG.md)), built-in and data
   attribution inside a merged lang output (open, BACKLOG B10).
 - Found and fixed on the way: a quadratic command-kind scan in `symbols.rs` (one 640 KB
   `.mcfunction` line took ~140 s from an untrusted project) is now linear.
+
+### 14.7 B11 slice 1 as built (post-alpha, 2026-12-08)
+
+Package variants ([BACKLOG B11](BACKLOG.md)): one project builds several variants of the same
+artifacts (e.g. a world without one optional feature) from `config.json` alone.
+
+- **Config**: `beacon.variants.<name>` (`suffix`, `worldName`, `define`, `exclude`, `forbid`,
+  `uuidSeed`) and `targets.<t>.variants: [...]`. Names are `[A-Za-z0-9_-]`; suffixes and seeds
+  `[A-Za-z0-9._-]`; two (target, variant) pairs writing the same file name, an unknown variant,
+  a bad glob, or a variant on a `dev` / `skinpack` target is `ConfigField`.
+- **Plans**: each target plan is followed (after every base plan) by one plan per variant with
+  the same target name, outputs and edition; `define` is the target's with the variant's
+  merged over it (bundle key and generator cache already include it); `worldName` replaces the
+  target's for `LevelName` and `levelname.txt`.
+- **Content**: `exclude` (globs over `BP/<path>`, `RP/<path>` or `<output>/BP/<path>`) drops
+  items right after a plan's items are assembled, before manifests and derived registries;
+  static outputs are never filtered. `forbid` is checked on the final merged packs (static
+  ones too): `VariantForbidden` (BCN0230), and nothing is written.
+- **Identity**: `Lockfile::variant_view(seed)` derives every UUID (outputs, script module,
+  world templates, and the skin pack a `marketplace` zip embeds) as `blake3("beacon-variant\0" seed "\0" uuid)` and swaps in the
+  variant's release records; the variant plan uses the view everywhere (manifests, pack
+  lists, template header, release), so references are consistent by construction. Static
+  outputs keep their UUIDs.
+- **Versions**: `beacon.lock.json` `variants.<seed>.releases.<key>.<edition>` (one record per
+  edition, also with `sharedEditionUuids`; `rename-output` moves them, two variants with one
+  seed are `ConfigField`); written only once
+  a variant is released, so lockfiles of projects without variants are byte-identical.
+  `beacon pack` settles variant packs from their own content hashes (`PackVersion.variant` in
+  the report); a change the variant excludes bumps only the base.
+- **Names**: `dist/<project>-<target><suffix>.<ext>` (default suffix `-<name>`), also for the
+  per-pack `mcpack` files and the `marketplace` zip.
+- **esbuild** (0.28.2, no minify): a `define`d `false` branch stays in the bundle as
+  `if (false) { ... }` (its imports are tree-shaken, its literals are not); `--minify-syntax`
+  removes it. Not enabled yet (it changes content hashes of existing projects).
+- Fixture `fixtures/variants` (script, function, sound and world; one `lite` variant on an
+  `mcaddon`, `mcworld` and `mctemplate` target); tests in `crates/engine/tests/g1_variants.rs`.
 
 ---
 

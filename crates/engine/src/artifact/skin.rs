@@ -142,7 +142,15 @@ pub(crate) fn assemble(
     entries.push(("texts/languages.json".into(), Body::Json(json!(langs))));
     let hash = release::content_hash(entries.iter().map(|(p, b)| (p.as_str(), b)), cx.vfs);
     let key = format!("skins:{dir}");
-    let v = release::resolve(&mut a.rel, cx.lock, &mut a.diags, &key, plan.edition, hash)?;
+    let v = release::resolve(
+        &mut a.rel,
+        cx.lock,
+        &mut a.diags,
+        &key,
+        plan.edition,
+        hash,
+        plan.variant.as_ref(),
+    )?;
     release::stamp(&mut entries[0].1, v);
 
     let mut out = Vec::new();

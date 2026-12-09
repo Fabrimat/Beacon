@@ -97,6 +97,12 @@ impl<'a> ArtifactCx<'a> {
         }
     }
 
+    /// Artifact file stem: `<project>-<target>`, plus the variant's suffix (BACKLOG B11).
+    pub fn stem(&self) -> String {
+        let v = self.plan.variant.as_ref().map_or("", |v| v.suffix.as_str());
+        format!("{}-{}{v}", self.name, safe_name(&self.plan.target))
+    }
+
     /// Emits `files` into `dir` (strictly below `base`) through the ledger, after the
     /// containment and link checks.
     pub fn emit_dir(&self, base: &Path, dir: PathBuf, files: &[(RelPath, &Body)], a: &mut Attempt) {

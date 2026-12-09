@@ -1,7 +1,7 @@
 //! `mcpack` (one zip per pack, or one when there is a single pack) and `mcaddon` (every pack
 //! in its own top-level folder) into `dist/` (or `--out`).
 
-use super::{ArtifactCx, contained, escape, fail, has_errors, link_ok, pack_name, safe_name};
+use super::{ArtifactCx, contained, escape, fail, has_errors, link_ok, pack_name};
 use crate::build::Attempt;
 use crate::config::Artifact;
 use crate::model::{Body, Pack};
@@ -30,7 +30,7 @@ pub(crate) fn write(cx: &ArtifactCx, a: &mut Attempt) {
             pack_name(p).to_owned()
         }
     };
-    let base = format!("{name}-{}", safe_name(&cx.plan.target));
+    let base = cx.stem();
     let mut zips: Vec<(String, Vec<(RelPath, &Body)>)> = Vec::new();
     if cx.plan.artifact == Some(Artifact::McPack) {
         for ((o, p), files) in &cx.packs {

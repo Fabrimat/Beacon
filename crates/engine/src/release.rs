@@ -2,7 +2,7 @@
 //! `beacon pack` run. Nothing here writes: the build saves the lock after every artifact.
 
 use crate::artifact::pack_name;
-use crate::build::{Bump, Plan, ReleaseOptions};
+use crate::build::{Bump, Plan, PlanVariant, ReleaseOptions};
 use crate::canonical;
 use crate::config::{LOCK_FILE, PackDependencies, ProjectConfig, VersionPolicy};
 use crate::diag::{Code, Diagnostic};
@@ -130,6 +130,8 @@ pub(crate) struct State {
     /// `sharedEditionUuids`: one lock entry for both editions; releases are kept per edition.
     shared: bool,
     pub work: Lockfile,
+    /// Variant views of `work` (BACKLOG B11) by UUID seed; folded back by [`State::fold`].
+    views: std::collections::BTreeMap<String, Lockfile>,
     pub packs: Vec<PackVersion>,
 }
 
@@ -141,13 +143,42 @@ impl State {
             frozen,
             shared: cfg.beacon.shared_edition_uuids,
             work,
+            views: Default::default(),
             packs: Vec::new(),
         }
     }
 
+    /// The lock a plan of `variant` (or the base) resolves against.
+    pub fn lock_for(&mut self, variant: Option<&PlanVariant>) -> &Lockfile {
+        self.lock_mut(variant)
+    }
+
+    fn lock_mut(&mut self, variant: Option<&PlanVariant>) -> &mut Lockfile {
+        match variant {
+            None => &mut self.work,
+            Some(v) => self
+                .views
+                .entry(v.seed.clone())
+                .or_insert_with(|| self.work.variant_view(&v.seed)),
+        }
+    }
+
+    /// Records the variant releases of this run in `work`.
+    pub fn fold(&mut self) {
+        for (seed, view) in std::mem::take(&mut self.views) {
+            self.work.store_variant(&seed, &view);
+        }
+    }
+
     /// Whether `hash` differs from the recorded release of `key` (an imported one never does).
-    fn differs(&self, key: &str, ed: Edition, hash: &str) -> bool {
-        self.work
+    fn differs(
+        &mut self,
+        key: &str,
+        ed: Edition,
+        hash: &str,
+        variant: Option<&PlanVariant>,
+    ) -> bool {
+        self.lock_mut(variant)
             .entry(key, ed)
             .and_then(|e| e.release_of(ed))
             .is_some_and(|r| !r.hash.is_empty() && r.hash != hash)
@@ -162,8 +193,14 @@ impl State {
         ed: Edition,
         hash: String,
         force: bool,
+        variant: Option<&PlanVariant>,
     ) -> Result<Version, Diagnostic> {
-        if let Some(p) = self.packs.iter().find(|p| p.pack == key && p.edition == ed) {
+        let vname = variant.map(|v| v.name.clone());
+        if let Some(p) = self
+            .packs
+            .iter()
+            .find(|p| p.pack == key && p.edition == ed && p.variant == vname)
+        {
             if p.hash != hash {
                 return Err(Diagnostic::new(
                     Code::ConfigField,
@@ -175,7 +212,11 @@ impl State {
             return Ok(p.version);
         }
         let err = |c: Code, m: String| Diagnostic::new(c, format!("{key}: {m}"));
-        let Some(cur) = self.work.entry(key, ed).map(|e| e.release_of(ed).cloned()) else {
+        let Some(cur) = self
+            .lock_mut(variant)
+            .entry(key, ed)
+            .map(|e| e.release_of(ed).cloned())
+        else {
             return Err(err(Code::EmitFailed, "no lock entry".into()));
         };
         let base = cur.as_ref().map_or([1, 0, 0], |r| r.version);
@@ -226,8 +267,9 @@ impl State {
                 format!("{LOCK_FILE} would change but --frozen was given"),
             ));
         }
-        let shared = self.shared && !key.contains(':'); // worlds and skins are per edition
-        if let Some(e) = self.work.entry_mut(key, ed) {
+        // worlds and skins are per edition; a variant view keeps every release per edition
+        let shared = variant.is_some() || self.shared && !key.contains(':');
+        if let Some(e) = self.lock_mut(variant).entry_mut(key, ed) {
             let r = Release {
                 version: v,
                 hash: hash.clone(),
@@ -244,6 +286,7 @@ impl State {
             version: v,
             bumped: cur.is_some() && v != base,
             hash,
+            variant: vname,
         });
         Ok(v)
     }
@@ -258,10 +301,13 @@ pub(crate) fn resolve(
     key: &str,
     ed: Edition,
     hash: String,
+    variant: Option<&PlanVariant>,
 ) -> Option<Version> {
-    resolve_with(rel, lock, diags, key, ed, hash, false)
+    resolve_with(rel, lock, diags, key, ed, hash, false, variant)
 }
 
+/// `lock` is the plan's lock (a variant view for a variant plan).
+#[allow(clippy::too_many_arguments)]
 fn resolve_with(
     rel: &mut Option<State>,
     lock: &Lockfile,
@@ -270,10 +316,11 @@ fn resolve_with(
     ed: Edition,
     hash: String,
     force: bool,
+    variant: Option<&PlanVariant>,
 ) -> Option<Version> {
     if let Some(st) = rel {
         return st
-            .settle(key, ed, hash, force)
+            .settle(key, ed, hash, force, variant)
             .map_err(|d| diags.push(d))
             .ok();
     }
@@ -353,12 +400,13 @@ pub(crate) fn settle_packs(
             Vec::new()
         };
         let key = |p: Pack| format!("{}/{}", g.output, pack_name(p));
+        let variant = plan.variant.as_ref();
         let force = mutual
-            && rel.as_ref().is_some_and(|st| {
+            && rel.as_mut().is_some_and(|st| {
                 packs
                     .iter()
                     .zip(&hashes)
-                    .any(|(p, h)| st.differs(&key(*p), plan.edition, h))
+                    .any(|(p, h)| st.differs(&key(*p), plan.edition, h, variant))
             });
         for (i, pack) in packs.iter().enumerate() {
             // non-mutual: the hash must see the sibling decided just before (manifest regenerated)
@@ -367,13 +415,13 @@ pub(crate) fn settle_packs(
                 .cloned()
                 .unwrap_or_else(|| hash_of(merged, *pack));
             let key = key(*pack);
-            if resolve_with(rel, lock, diags, &key, plan.edition, hash, force).is_none() {
+            if resolve_with(rel, lock, diags, &key, plan.edition, hash, force, variant).is_none() {
                 return;
             }
-            let Some(st) = rel.as_ref() else { continue };
+            let Some(st) = rel.as_mut() else { continue };
             let generated = manifest::generate(&ManifestInput {
                 cfg,
-                lock: &st.work,
+                lock: st.lock_for(variant),
                 output: &g.output,
                 edition: plan.edition,
                 target_version: &plan.target_version,
