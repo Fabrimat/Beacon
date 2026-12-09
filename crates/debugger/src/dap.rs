@@ -209,11 +209,21 @@ pub fn serve(r: impl Read, w: impl Write + Send + 'static, cwd: PathBuf) {
     }
     conn.session.close();
     drop(conn);
-    let _ = bp_worker.join();
-    for h in workers {
-        let _ = h.join();
+    // every session is closed, so waiting requests have failed and the threads end quickly;
+    // the wait is bounded anyway, a thread still running after it is left to finish on its own
+    let end = std::time::Instant::now() + WORKER_JOIN_WAIT;
+    for h in std::iter::once(bp_worker).chain(workers) {
+        while !h.is_finished() && std::time::Instant::now() < end {
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if h.is_finished() {
+            let _ = h.join();
+        }
     }
 }
+
+/// How long a closed DAP connection waits for its request threads.
+const WORKER_JOIN_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 type BreakpointJob = (Session, Value, String, Value);
 

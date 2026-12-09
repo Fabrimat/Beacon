@@ -1040,9 +1040,9 @@ fn close_does_not_wait_for_a_blocked_write() {
     std::thread::sleep(Duration::from_millis(300));
     let t0 = Instant::now();
     s.close();
-    // the reader join is bounded too: this peer neither reads nor closes
+    // bounded: at most the drain wait plus the reader wait; this peer neither reads nor closes
     assert!(
-        t0.elapsed() < Duration::from_secs(5),
+        t0.elapsed() < Duration::from_secs(8),
         "close waited {:?}",
         t0.elapsed()
     );
@@ -1064,4 +1064,83 @@ fn a_session_attaches_once() {
     // the first connection is untouched
     assert!(s.is_connected());
     s.close();
+}
+
+#[test]
+fn close_writes_what_was_queued() {
+    const N: usize = 200;
+    for _ in 0..5 {
+        let rec = Rec::new();
+        let (s, game, _) = attach(MockConfig::default(), &rec, |_| {});
+        for i in 0..N {
+            s.run_command(&format!("say {i}")).unwrap();
+        }
+        // close right away: the queue drains before the socket closes
+        s.close();
+        assert!(game.wait_closed(T));
+        let got: Vec<String> = game
+            .received()
+            .into_iter()
+            .filter(|m| m["type"] == "minecraftCommand")
+            .map(|m| m["command"]["command"].as_str().unwrap().to_owned())
+            .collect();
+        let want: Vec<String> = (0..N).map(|i| format!("say {i}")).collect();
+        assert_eq!(got, want);
+    }
+}
+
+/// A front end that holds the reader thread inside one event, so `close` cannot join it.
+struct Stuck {
+    rec: Arc<Rec>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Frontend for Stuck {
+    fn event(&self, e: Event) {
+        let hold = matches!(&e, Event::Output { text, .. } if text == "hold\n");
+        self.rec.event(e);
+        if hold {
+            let _ = self.release.lock().unwrap().recv();
+        }
+    }
+    fn passcode(&self) -> Result<Option<String>, String> {
+        self.rec.passcode()
+    }
+    fn select_target(&self, p: &[Plugin]) -> Result<Option<String>, String> {
+        self.rec.select_target(p)
+    }
+}
+
+#[test]
+fn close_ends_the_session_even_when_the_reader_is_stuck() {
+    let game = MockGame::listen(MockConfig::default(), "127.0.0.1:0").unwrap();
+    let rec = Rec::new();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let s = Session::new(Arc::new(Stuck {
+        rec: rec.clone(),
+        release: Mutex::new(release_rx),
+    }));
+    s.attach(config(game.port())).unwrap();
+    s.start();
+    assert_eq!(rec.outcome(), Event::Initialized);
+    // the reader is held in the event of this print, so the answer to the request below is
+    // never read
+    game.send_event(json!({"type": "PrintEvent", "message": "hold", "logLevel": 1}));
+    rec.wait(|e| matches!(e, Event::Output { text, .. } if text == "hold\n"))
+        .unwrap();
+    let s2 = s.clone();
+    let waiting = std::thread::spawn(move || s2.passthrough("pause", json!({"threadId": 1})));
+    std::thread::sleep(Duration::from_millis(200));
+    let t0 = Instant::now();
+    s.close();
+    assert!(
+        t0.elapsed() < Duration::from_secs(8),
+        "close waited {:?}",
+        t0.elapsed()
+    );
+    // the reader is still held, yet the session ended and the request failed
+    rec.wait(|e| matches!(e, Event::Terminated { .. }))
+        .expect("no termination with a stuck reader");
+    assert!(waiting.join().unwrap().is_err());
+    let _ = release_tx.send(());
 }

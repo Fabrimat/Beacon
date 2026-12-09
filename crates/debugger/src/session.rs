@@ -35,6 +35,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// can keep a blocked `recv` alive after `shutdown` on some systems (Winsock does not abort a
 /// pending call from another handle); the thread is then left to end on its own.
 const READER_JOIN_WAIT: Duration = Duration::from_secs(2);
+/// How long `close` lets the writer thread write what is already queued.
+const WRITER_DRAIN_WAIT: Duration = Duration::from_secs(2);
 
 /// What a session tells its front end.
 #[derive(Debug, Clone, PartialEq)]
@@ -151,6 +153,9 @@ struct Inner {
     /// Sending only enqueues, so no caller (and never `close`) waits on a blocked socket write;
     /// the queue keeps the order. `None` when there is no connection.
     writer: Mutex<Option<Sender<Vec<u8>>>>,
+    /// Disconnects when the writer thread ends: `close` waits on it (bounded) so the queue
+    /// drains before the socket is shut down.
+    writer_done: Mutex<Option<mpsc::Receiver<()>>>,
     /// Another handle on the same socket, only for `shutdown`.
     shutdown: Mutex<Option<TcpStream>>,
     pending: Mutex<HashMap<u64, Sender<Result<Value, String>>>>,
@@ -212,6 +217,7 @@ impl Session {
                     schema: Vec::new(),
                 }),
                 writer: Mutex::new(None),
+                writer_done: Mutex::new(None),
                 shutdown: Mutex::new(None),
                 pending: Mutex::new(HashMap::new()),
                 debugger_pending: Mutex::new(HashMap::new()),
@@ -392,10 +398,13 @@ impl Session {
                 *lock(&self.inner.shutdown) = Some(h);
                 let (tx, rx) = mpsc::channel::<Vec<u8>>();
                 *lock(&self.inner.writer) = Some(tx);
+                let (done_tx, done_rx) = mpsc::channel::<()>();
+                *lock(&self.inner.writer_done) = Some(done_rx);
                 let me = self.clone();
                 // detached: it ends when the queue is dropped (`close_session`) or a write
                 // fails; a write blocked on a peer that stopped reading must not hold up anyone
                 thread::spawn(move || {
+                    let _done = done_tx;
                     let mut w = w;
                     for b in rx {
                         if let Err(e) = w.write_all(&b).and_then(|()| w.flush()) {
@@ -780,11 +789,19 @@ impl Session {
         }
     }
 
-    /// DAP `disconnect` / front end shutdown: closes everything and joins the reader, waiting
-    /// at most [`READER_JOIN_WAIT`] for it.
+    /// DAP `disconnect` / front end shutdown. Graceful: what is already queued for the game is
+    /// written first (waiting at most [`WRITER_DRAIN_WAIT`]), then the connection closes, the
+    /// reader is joined (at most [`READER_JOIN_WAIT`]) and the session ends ("socket closed")
+    /// even if the reader is still stuck. [`Session::terminate`] is the immediate path.
     pub fn close(&self) {
         self.inner.closed.store(true, Ordering::SeqCst);
         self.close_server();
+        // no more sends; the writer thread ends once the queue is written
+        lock(&self.inner.writer).take();
+        let done = lock(&self.inner.writer_done).take();
+        if let Some(done) = done {
+            let _ = done.recv_timeout(WRITER_DRAIN_WAIT);
+        }
         self.close_session();
         let r = lock(&self.inner.reader).take();
         if let Some((h, done)) = r
@@ -796,6 +813,11 @@ impl Session {
                     let _ = h.join();
                 }
             }
+        }
+        // idempotent: normally the reader has ended the session already; if it is stuck, this
+        // still fails every pending request and tells the front end
+        if self.was_attached() {
+            self.terminate("socket closed", LogLevel::Log);
         }
     }
 
