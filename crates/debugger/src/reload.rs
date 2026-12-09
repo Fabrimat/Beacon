@@ -379,7 +379,10 @@ mod tests {
             },
         )
         .unwrap();
-        thread::sleep(Duration::from_millis(200));
+        // FSEvents (macOS) can report the creation of a.js, made before the watch started, a
+        // little later: let startup events settle and forget them
+        thread::sleep(Duration::from_millis(1500));
+        changes.store(0, Ordering::SeqCst);
         for _ in 0..3 {
             let _ = std::fs::read(root.join("a.js")).unwrap();
         }
