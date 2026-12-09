@@ -408,7 +408,7 @@ impl Session {
                     let mut w = w;
                     for b in rx {
                         if let Err(e) = w.write_all(&b).and_then(|()| w.flush()) {
-                            me.terminate(&e.to_string(), LogLevel::Log);
+                            me.terminate(&end_reason(&e), LogLevel::Log);
                             return;
                         }
                     }
@@ -429,7 +429,7 @@ impl Session {
                 }
                 Ok(Some(v)) => self.receive(&v),
                 Ok(None) => return self.terminate("socket closed", LogLevel::Log),
-                Err(e) => return self.terminate(&e.to_string(), LogLevel::Log),
+                Err(e) => return self.terminate(&end_reason(&e), LogLevel::Log),
             }
         }
     }
@@ -1304,6 +1304,18 @@ fn files_with_ext(dir: &Path, ext: &str) -> bool {
         }
     }
     false
+}
+
+/// The reason shown when the connection ends with an I/O error. A peer that closes its end can
+/// surface as a reset or an abort (macOS and Windows report a close with unread data that way),
+/// which is the same event as a clean close for the user: "socket closed", as on a clean EOF.
+fn end_reason(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::BrokenPipe => "socket closed".into(),
+        _ => e.to_string(),
+    }
 }
 
 #[cfg(test)]
