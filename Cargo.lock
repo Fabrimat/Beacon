@@ -145,6 +145,7 @@ dependencies = [
  "beacon-api",
  "beacon-bds",
  "beacon-bundler",
+ "beacon-debugger",
  "beacon-engine",
  "beacon-fetch",
  "beacon-jshost",
@@ -162,6 +163,17 @@ name = "beacon-corpus"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "beacon-debugger"
+version = "0.0.0"
+dependencies = [
+ "beacon-engine",
+ "notify",
+ "serde",
  "serde_json",
  "tempfile",
 ]

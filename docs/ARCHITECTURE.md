@@ -687,9 +687,10 @@ release tag is the reference) and recorded feature by feature in
   plugins; the passcode comes from config. Listen mode binds `127.0.0.1` by default
   (upstream: all interfaces); `listenAddress` opts in. The desktop app gets a Debugger screen
   (home panel features, live diagnostics, replay, profiler). Plan in 14.8.
-- Fork policy: Beacon reimplements the protocol from reading the source and copies no code, so
-  no MIT notice is needed; if code is ever ported, keep Microsoft's copyright header and MIT
-  notice (`NOTICE`); fixes go upstream first; no "Minecraft"/"Mojang" marks in Beacon names.
+- Fork policy: Beacon reimplements the protocol from reading the source and copies no code;
+  since several parts reproduce its behaviour closely, upstream's MIT notice is in `NOTICE`; if
+  code is ever ported, also keep Microsoft's copyright header; fixes go upstream first; no
+  "Minecraft"/"Mojang" marks in Beacon names.
 
 ---
 
@@ -1010,7 +1011,7 @@ spike has real numbers.
 - [ ] Code ported from Mojang/minecraft-debugger (MIT, (c) Microsoft): keep headers, add to
       `NOTICE`; check `webview-ui` dependency licenses before reusing UI. The standalone
       debugger (6.6, 14.8) reimplements the protocol from reading the source and copies no code
-      or test fixtures, so no notice is needed unless that changes.
+      or test fixtures; its MIT notice is in `NOTICE` because parts reproduce its behaviour closely.
 - [ ] Check whether upstream minecraft-debugger contributions require a Microsoft CLA.
 - [x] Schemas: Mojang/bedrock-schemas, MIT (c) Microsoft. Keep copyright + license text in
       `NOTICE` / `THIRD_PARTY`.
@@ -1628,7 +1629,7 @@ artifacts (e.g. a world without one optional feature) from `config.json` alone.
 
 [BACKLOG B6](BACKLOG.md). Beacon becomes a standalone script debugger with parity with the
 official VS Code extension; design in 6.6, feature inventory in
-[debugger-parity.md](debugger-parity.md). Nothing below is built yet.
+[debugger-parity.md](debugger-parity.md). PR 1 and PR 2 are built; PR 3 and PR 4 are not.
 
 | PR | Content |
 |---|---|
@@ -1640,6 +1641,54 @@ official VS Code extension; design in 6.6, feature inventory in
 Testing: a mock game endpoint in the crate; the official adapter as an oracle for the mock; the
 BDS e2e (`integrations/vscode/test/e2e/run.mjs`) pointed at `beacon debug dap` on Windows CI;
 a manual in-game test on Bedrock and Education (parity doc, section 3).
+
+**PR 2 as built (2026-12-09).** Parity target: the minecraft-debugger v1.61.0 release
+(`ac0b589`, protocol 11). Crate `crates/debugger` (`beacon-debugger`, std threads,
+`serde_json`, `notify`; `beacon-engine` only for project resolution):
+
+- Modules in `crates/debugger/src`:
+  - `wire.rs`: framing; strict 8-hex-digit prefix, 256 MiB cap.
+  - `protocol.rs`: typed messages with the version-dependent shapes of protocols 1 to 11.
+  - `session.rs`: connect with 3 attempts 500 ms apart, or listen with one accept; the
+    handshake with its prompts behind a front-end trait; requests; debugger requests (v7,
+    10 s timeout); `SchemaEvent` cache (v9); `diagnostics-set-active` (v11); thread tracking;
+    stack mapping; print rewriting; a `notify` watcher that clears the source-map caches.
+    One `Session` is one attach; a second attach is error 1007.
+  - `config.rs`: attach fields plus `project`, `beaconTarget`, `beaconOutput`,
+    `listenAddress`; `%localappdata%` and `%appdata%` expansion.
+  - `breakpoints.rs`: the v6 handler (one ordered queue) and the legacy handler.
+  - `sourcemap.rs`: own VLQ decoding, following the npm `source-map` 0.7 lookups.
+  - `dap.rs`: DAP over stdio or TCP; only `Content-Length` and `Content-Type` headers are
+    accepted.
+  - `repl.rs`: the terminal front end; game text has its control characters escaped.
+  - `mock.rs` (feature `mock`): a mock game.
+- CLI: `beacon debug dap [--port N] [--host H]` (`DAP_PORT=` on stdout for port 0, a warning
+  for a non-loopback host) and `beacon debug attach` (`crates/cli/src/debug.rs`).
+  `beacon debug-config` is unchanged; its resolution moved to `crates/engine/src/debug.rs`
+  `resolve`.
+- Deviations from upstream (full list in the parity doc, section 2):
+  - listen mode binds loopback by default, with a warning for other addresses;
+  - legacy (version below 6) breakpoints answer `verified: true`;
+  - prompts end the DAP session with a message naming the field to set;
+  - error responses where upstream sends none;
+  - log categories follow upstream's `LogOutputEvent`; notifications are `important` output;
+  - a write blocked 30 s ends the session;
+  - prints are rewritten in place.
+- Verified by:
+  - mock tests in `crates/debugger/tests` and `crates/cli/tests/debug.rs`: the handshake matrix
+    for versions 0 to 12, message shapes, ordering of pipelined breakpoints, HTTP rejection,
+    reattach, prompts, a blocked write, the watcher, real esbuild maps;
+  - Oracle 1 (`integrations/vscode/test/e2e/oracle-mock.mjs`): the official v1.61.0 adapter
+    and `beacon debug dap` driven through the same flow against the mock agree at protocols
+    6, 7, 8 and 11. At 4 the only difference is the deliberate `verified: true`. The legacy
+    breakpoints message follows v1.61.0's flat shape, unconfirmed against a game older than
+    6;
+  - the BDS e2e step "Debugger e2e (beacon adapter)" in `.github/workflows/vscode-e2e.yml`
+    (`ADAPTER=beacon`), which runs on Windows CI with `continue-on-error`.
+- Left: the in-game run on Bedrock and Education (parity doc, section 3); PR 3 (profiler
+  captures, reload on change, stats, replay, REPL `stats` / `profiler`); PR 4 (desktop
+  screen); a hidden passcode prompt (it echoes today); `crates/serve/src/mcp/read.rs` still has
+  its own copy of the debug-config resolution.
 
 ---
 

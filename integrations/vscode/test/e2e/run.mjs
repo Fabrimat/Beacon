@@ -2,7 +2,8 @@
 // client; adapter <-wire protocol-> BDS 1.26.52.3 with script-debugger-auto-attach=listen.
 // Gates, printed as they pass: adapter-started, attached, verified, stopped.
 // env: BEACON (beacon executable, default `beacon`), BDS_ZIP (cached BDS zip, see crates/bds),
-//      E2E_TIMEOUT (seconds, default 150).
+//      E2E_TIMEOUT (seconds, default 150), ADAPTER (`official`, default, or `beacon`: Beacon's
+//      own adapter, `$BEACON debug dap --port 0`, in place of the official one).
 import { spawn, execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -14,6 +15,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const fixture = resolve(here, "../fixture");
 const adapterJs = resolve(here, "../../.e2e/adapter.js");
 const beacon = process.env.BEACON ?? "beacon";
+const useBeacon = process.env.ADAPTER === "beacon";
 const BDS_HASH = "03d640d7268fca93be29a1f27c5094f76188e9df68a0bb70f62184c9841840d9";
 const bdsZip =
   process.env.BDS_ZIP ??
@@ -24,7 +26,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cleanup = [];
 
 async function main() {
-  if (!existsSync(adapterJs)) throw new Error("run `node test/e2e/build-adapter.mjs` first");
+  if (!useBeacon && !existsSync(adapterJs)) throw new Error("run `node test/e2e/build-adapter.mjs` first");
   if (!existsSync(bdsZip)) throw new Error(`BDS zip not cached at ${bdsZip} (cargo bds smoke --accept-eula --yes caches it)`);
   const work = mkdtempSync(join(tmpdir(), "beacon-vscode-e2e-"));
   cleanup.push(() => rmSync(work, { recursive: true, force: true, maxRetries: 5 }));
@@ -75,13 +77,15 @@ async function main() {
       process.stdout.write(`[bds] ${d}`);
     });
 
-  // 3. the official adapter, out of process, over a socket
-  const ad = spawn(process.execPath, [adapterJs, "0"], { cwd: dirname(adapterJs) });
+  // 3. the adapter (official or Beacon's), out of process, over a socket
+  const ad = useBeacon
+    ? spawn(beacon, ["debug", "dap", "--port", "0"])
+    : spawn(process.execPath, [adapterJs, "0"], { cwd: dirname(adapterJs) });
   cleanup.push(() => ad.kill());
   ad.stderr.on("data", (d) => process.stderr.write(`[adapter] ${d}`));
   const port = await new Promise((res, rej) => {
     ad.stdout.on("data", (d) => {
-      const m = /ADAPTER_PORT=(\d+)/.exec(String(d));
+      const m = /(?:ADAPTER|DAP)_PORT=(\d+)/.exec(String(d));
       if (m) res(Number(m[1]));
     });
     ad.on("exit", () => rej(new Error("adapter exited")));

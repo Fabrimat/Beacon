@@ -134,6 +134,7 @@ fn help_json_lists_every_command() {
             "mcp",
             "serve",
             "debug-config",
+            "debug",
             "migrate",
             "add",
             "rename-output",

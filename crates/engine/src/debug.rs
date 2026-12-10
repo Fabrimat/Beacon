@@ -1,6 +1,8 @@
 //! Contract (phase 4): script debugging through Mojang's minecraft-debugger (6.6). Beacon owns
 //! the source maps and the debug configuration; the official VS Code extension owns the
-//! debugger (DAP, wire protocol, breakpoints). Nothing here speaks the wire protocol.
+//! debugger (DAP, wire protocol, breakpoints). Nothing here speaks the wire protocol: Beacon's
+//! own debugger (wire protocol, DAP server, REPL) lives in `crates/debugger` and resolves its
+//! defaults through [`resolve`].
 //!
 //! Verified against upstream Mojang/minecraft-debugger `c54af36` (2026-10-13) and BDS
 //! 1.26.52.3 `server.properties`:
@@ -184,4 +186,32 @@ pub fn launch_config(
         target_module_uuid: dev_uuid(&release, root),
     })
 }
+/// [`launch_config`] for a project folder: loads the config, defaults `target` to the first dev
+/// target (else `dev`) and `output` to the first output (else `main`), reads the lockfile frozen.
+pub fn resolve(
+    root: &Path,
+    target: Option<&str>,
+    output: Option<&str>,
+    mode: Mode,
+) -> Result<LaunchConfig, Vec<Diagnostic>> {
+    let cfg = crate::route::load(root)?;
+    let target = target.map(str::to_owned).unwrap_or_else(|| {
+        cfg.beacon
+            .targets
+            .iter()
+            .find(|(_, t)| t.artifact == Artifact::Dev)
+            .map_or_else(|| "dev".into(), |(id, _)| id.clone())
+    });
+    let output = output.map(str::to_owned).unwrap_or_else(|| {
+        cfg.beacon
+            .outputs
+            .first()
+            .map_or_else(|| "main".into(), |o| o.id.clone())
+    });
+    // frozen: reading the lockfile must never write it
+    let lock = Lockfile::ensure(root, &cfg, std::slice::from_ref(&output), &[], &[], true)
+        .map_err(|d| vec![d])?;
+    launch_config(root, &cfg, &lock, &target, &output, mode).map_err(|d| vec![d])
+}
+
 const BS: char = '\u{5c}';

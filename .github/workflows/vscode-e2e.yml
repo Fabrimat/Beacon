@@ -12,6 +12,8 @@ on:
     paths:
       - "integrations/vscode/**"
       - "crates/engine/src/debug.rs"
+      - "crates/debugger/**"
+      - "crates/cli/src/debug*.rs"
       - ".github/workflows/vscode-e2e.yml"
 
 jobs:
@@ -64,6 +66,15 @@ jobs:
         run: |
           (cd test/fixture && npm ci)
           BEACON="$GITHUB_WORKSPACE/target/release/beacon.exe" node test/e2e/run.mjs
+
+      - name: Debugger e2e (beacon adapter)
+        if: always()
+        working-directory: integrations/vscode
+        shell: bash
+        env:
+          E2E_TIMEOUT: "240"
+          ADAPTER: beacon
+        run: BEACON="$GITHUB_WORKSPACE/target/release/beacon.exe" node test/e2e/run.mjs
 
       - uses: actions/upload-artifact@v4
         if: always()
