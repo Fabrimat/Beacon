@@ -41,7 +41,10 @@ Included material:
   closely: the message framing and envelopes, the protocol versions and their message shapes,
   the handshake and target selection, breakpoint merging, stack and log-location mapping
   through source maps (including the sticky search bias), and its user-facing message and
-  error texts. MIT License:
+  error texts. The desktop app's Debug screen (apps/desktop/ui/src/debug) likewise reproduces
+  some of its diagnostics behaviour closely: tab and statistic names, tick, timing and scope
+  depth formatting, the entity id pattern, sparkline bound smoothing factors, Y axis style
+  names and messages. MIT License:
 
   Copyright (c) Microsoft Corporation. All rights reserved.
 
