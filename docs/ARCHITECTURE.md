@@ -687,9 +687,10 @@ release tag is the reference) and recorded feature by feature in
   plugins; the passcode comes from config. Listen mode binds `127.0.0.1` by default
   (upstream: all interfaces); `listenAddress` opts in. The desktop app gets a Debugger screen
   (home panel features, live diagnostics, replay, profiler). Plan in 14.8.
-- Fork policy: Beacon reimplements the protocol from reading the source and copies no code, so
-  no MIT notice is needed; if code is ever ported, keep Microsoft's copyright header and MIT
-  notice (`NOTICE`); fixes go upstream first; no "Minecraft"/"Mojang" marks in Beacon names.
+- Fork policy: Beacon reimplements the protocol from reading the source and copies no code;
+  since several parts reproduce its behaviour closely, upstream's MIT notice is in `NOTICE`; if
+  code is ever ported, also keep Microsoft's copyright header; fixes go upstream first; no
+  "Minecraft"/"Mojang" marks in Beacon names.
 
 ---
 
@@ -1010,7 +1011,7 @@ spike has real numbers.
 - [ ] Code ported from Mojang/minecraft-debugger (MIT, (c) Microsoft): keep headers, add to
       `NOTICE`; check `webview-ui` dependency licenses before reusing UI. The standalone
       debugger (6.6, 14.8) reimplements the protocol from reading the source and copies no code
-      or test fixtures, so no notice is needed unless that changes.
+      or test fixtures; its MIT notice is in `NOTICE` because parts reproduce its behaviour closely.
 - [ ] Check whether upstream minecraft-debugger contributions require a Microsoft CLA.
 - [x] Schemas: Mojang/bedrock-schemas, MIT (c) Microsoft. Keep copyright + license text in
       `NOTICE` / `THIRD_PARTY`.

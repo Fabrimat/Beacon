@@ -16,9 +16,10 @@ covers it and when, and records the design. Context: [ARCHITECTURE.md](ARCHITECT
 - Paths in the matrix are relative to the upstream repository root.
 - **Licensing.** Beacon reimplements the wire protocol and the behaviour from reading the
   source. It copies no code and no test fixtures (the upstream `test-source-maps` and `test/*.mcstats`
-  are not reused; Beacon makes its own), so no MIT notice is needed. If code is ever ported,
-  keep the Microsoft copyright header and add the MIT notice to `NOTICE` (ARCHITECTURE 6.6 and
-  13).
+  are not reused; Beacon makes its own). Because several parts reproduce its behaviour closely
+  (protocol shapes, handshake, breakpoint merging, source-map lookups, message texts, and in
+  the desktop app some formatting helpers and constants), upstream's MIT notice is in `NOTICE`.
+  If code is ever ported, also keep the Microsoft copyright header (ARCHITECTURE 6.6 and 13).
 
 Status values: `done (PR n)`, `planned: PR n` (see the PR plan below), `n/a (reason)`. PR 2 is
 built: the crate is `crates/debugger` (`beacon-debugger`), wired into the CLI by

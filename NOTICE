@@ -35,4 +35,34 @@ Included material:
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
 
+- Minecraft Bedrock Debugger (Mojang/minecraft-debugger, github.com/Mojang/minecraft-debugger,
+  release v1.61.0): crates/debugger reimplements its script-debugger wire protocol and debug
+  adapter from reading its source. No code is copied, but these parts reproduce its behaviour
+  closely: the message framing and envelopes, the protocol versions and their message shapes,
+  the handshake and target selection, breakpoint merging, stack and log-location mapping
+  through source maps (including the sticky search bias), and its user-facing message and
+  error texts. MIT License:
+
+  Copyright (c) Microsoft Corporation. All rights reserved.
+
+  MIT License
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
 Beacon is not affiliated with, endorsed by, or sponsored by Mojang Studios or Microsoft.
