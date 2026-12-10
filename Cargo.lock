@@ -172,6 +172,9 @@ name = "beacon-debugger"
 version = "0.0.0"
 dependencies = [
  "beacon-engine",
+ "dunce",
+ "flate2",
+ "globset",
  "notify",
  "serde",
  "serde_json",

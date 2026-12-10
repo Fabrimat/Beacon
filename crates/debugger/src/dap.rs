@@ -95,10 +95,15 @@ impl Frontend for DapFrontend {
             // upstream shows these as pop-ups; `important` is DAP's way to ask for one
             Event::Notification { message, .. } => o.output("important", format!("{message}\n")),
             Event::Terminated { .. } => o.event("terminated", None),
-            // stats and profiler captures are consumed by later front ends
-            // Beacon event for diagnostics front ends: the game's tab descriptors (v9+)
+            // Beacon events for diagnostics and profiler front ends: the game's tab descriptors
+            // (v9+) and the files of a written profiler capture
             Event::Schema(d) => o.event("diagnosticsSchema", Some(json!({ "descriptors": d }))),
-            Event::Stats(_) | Event::ProfilerCapture(_) => {}
+            Event::ProfilerCapture(files) => o.event(
+                "profilerCapture",
+                Some(serde_json::to_value(files).unwrap_or(Value::Null)),
+            ),
+            // statistics are consumed through `Session::stats`, not over DAP
+            Event::Stats(_) | Event::CaptureFailed => {}
         }
     }
 
@@ -398,8 +403,12 @@ fn handle(conn: &mut Conn, req: Value) -> Option<JoinHandle<()>> {
             } else if cmd == "startProfiler" {
                 session.start_profiler()
             } else {
-                match args["capturesPath"].as_str() {
-                    Some(p) => session.stop_profiler(p),
+                match args["capturesPath"].as_str().filter(|p| !p.is_empty()) {
+                    // the folder is made now, so a bad one fails the request; captures are
+                    // written only there and come back as `profilerCapture` events
+                    Some(p) => crate::profiler::prepare_captures_dir(&cwd.join(p))
+                        .map_err(|e| format!("Cannot use the captures folder {p}: {e}"))
+                        .and_then(|dir| session.stop_profiler(&dir.to_string_lossy())),
                     None => Err("`capturesPath` is required".into()),
                 }
             };

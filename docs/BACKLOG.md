@@ -86,7 +86,7 @@ by the one user-research respondent (ARCHITECTURE.md 2.3).
 
 ## B6. Native script-debug bridge
 
-**Status: in progress; PR 2 built (`crates/debugger`: wire protocol, DAP server, REPL), PR 3 and PR 4 open; see ARCHITECTURE 14.8 and [debugger-parity.md](debugger-parity.md).**
+**Status: in progress; PR 1 to PR 3 built (`crates/debugger`: wire protocol, DAP server, REPL, stats, replay, profiler, reload), PR 4 (desktop screen) open; see ARCHITECTURE 14.8 and [debugger-parity.md](debugger-parity.md).**
 UI decision (2026-12-09): maintainer decision to put the debugger UI (home panel features, live
 diagnostics, `.mcstats` replay, profiler) in a Debugger screen of the desktop app, linking
 `beacon-debugger` directly; no VS Code needed.

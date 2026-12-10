@@ -14,6 +14,12 @@ mock = []
 beacon-engine = { path = "../engine" }
 # source map watcher (same crate and version as beacon-serve)
 notify = "8"
+# `.mcstats` replay files (base64 of gzip) and glob matching of the reload watcher; both are
+# already in the workspace lock (beacon-api / beacon-engine)
+flate2 = "1"
+globset = "0.4.20"
+# canonical paths without the Windows `\\?\` prefix (same crate as beacon-engine)
+dunce = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

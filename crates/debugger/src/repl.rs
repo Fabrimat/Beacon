@@ -3,8 +3,10 @@
 
 use crate::breakpoints::SourceBreakpoint;
 use crate::config::{AttachConfig, normalize};
-use crate::protocol::{LogLevel, Plugin};
+use crate::profiler;
+use crate::protocol::{self, LogLevel, Plugin};
 use crate::session::{Event, Frontend, Session};
+use crate::stats::{StatData, StatsStore};
 use beacon_engine::debug::Mode;
 use beacon_engine::diag::exit;
 use serde_json::{Value, json};
@@ -34,7 +36,13 @@ commands:
   cmd <command>      run a game command (also `/<command>`)
   reload             run `reload`
   exc on|off         stop on exceptions
-  request <name> [json]  debugger request (protocol 7+), args as JSON
+  request <name> [json]  debugger request (protocol 7+); the name may have spaces, args are JSON
+                     starting at the first `{` or `[` (or quote the name: request \"A B\" {})
+  profile start      start the script profiler (protocol 5+)
+  profile stop [dir] stop it and save the capture (default <project>/.beacon/profiles)
+  profiles [dir]     list saved captures
+  stats [filter]     latest value of every statistic (name contains filter)
+  stats on|off <collector...>  turn diagnostics collectors on or off (protocol 11+)
   wait [seconds]     wait for the next stop (default 30 s)
   q                  quit";
 
@@ -83,6 +91,13 @@ struct St {
     configured: bool,
     /// Breakpoints per absolute source, in insertion order.
     breakpoints: Vec<(PathBuf, Vec<u32>)>,
+    /// Profiler captures written so far; `profile stop` waits for this to grow.
+    captures: u64,
+    /// A `profile stop` is waiting for its capture.
+    capturing: bool,
+    /// Capture failures reported by the session while `capturing` (a capture that could not be
+    /// written); other warnings do not count.
+    capture_errors: u64,
 }
 
 type Shared = Arc<(Mutex<St>, Condvar)>;
@@ -220,7 +235,28 @@ fn printer(rx: mpsc::Receiver<Option<Event>>, session: Session, shared: Shared, 
                 }
             }
             Event::Terminated { .. } => st(&shared).terminated = true,
-            Event::Stats(_) | Event::ProfilerCapture(_) | Event::Schema(_) => {}
+            Event::ProfilerCapture(files) => {
+                let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string());
+                match (path(&files.js_path), path(&files.ts_path)) {
+                    (js, Some(ts)) => say(
+                        &out,
+                        &format!(
+                            "capture saved: {ts} (original sources), {}",
+                            js.unwrap_or_default()
+                        ),
+                    ),
+                    (Some(js), None) => say(&out, &format!("capture saved: {js}")),
+                    (None, None) => {}
+                }
+                st(&shared).captures += 1;
+            }
+            Event::CaptureFailed => {
+                let mut s = st(&shared);
+                if s.capturing {
+                    s.capture_errors += 1;
+                }
+            }
+            Event::Stats(_) | Event::Schema(_) => {}
         }
         shared.1.notify_all();
     }
@@ -260,6 +296,8 @@ pub fn run(config: AttachConfig, input: Input, out: Out, tty: bool, cwd: &Path) 
         input: input.clone(),
     });
     let session = Session::new(fe);
+    let store = Arc::new(StatsStore::default());
+    session.stats().add_listener(store.clone());
     let shared: Shared = Arc::default();
     let printer = {
         let (s, sh, o) = (session.clone(), shared.clone(), out.clone());
@@ -272,6 +310,7 @@ pub fn run(config: AttachConfig, input: Input, out: Out, tty: bool, cwd: &Path) 
         code
     };
     let listen = config.mode == Mode::Listen;
+    let project_dir = config.working_dir.clone();
     if let Err(e) = session.attach(config) {
         say(&out, &format!("error: {}", e.message));
         return finish(exit::DIAGNOSTICS);
@@ -297,6 +336,8 @@ pub fn run(config: AttachConfig, input: Input, out: Out, tty: bool, cwd: &Path) 
         shared: &shared,
         out: &out,
         cwd,
+        project: project_dir,
+        store: &store,
     };
     while let Some(line) = read_line(&input) {
         let line = line.trim();
@@ -326,11 +367,68 @@ struct Repl<'a> {
     shared: &'a Shared,
     out: &'a Out,
     cwd: &'a Path,
+    /// The project folder (captures go to `<project>/.beacon/profiles` by default).
+    project: PathBuf,
+    store: &'a StatsStore,
+}
+
+/// How long `profile stop` waits for the game's capture.
+const CAPTURE_WAIT: Duration = Duration::from_secs(15);
+
+/// Splits `request` arguments into the name and the optional JSON. A quoted name ends at its
+/// closing quote; otherwise the name runs to the first `{` or `[`.
+fn split_request(arg: &str) -> Result<(String, Option<Value>), String> {
+    let arg = arg.trim();
+    let (name, rest) = if arg.starts_with('"') {
+        let mut it = serde_json::Deserializer::from_str(arg).into_iter::<String>();
+        let name = it
+            .next()
+            .ok_or("expected a request name")?
+            .map_err(|e| format!("bad quoted name: {e}"))?;
+        (name, arg[it.byte_offset()..].trim())
+    } else {
+        match arg.find(['{', '[']) {
+            Some(i) => (arg[..i].trim().to_owned(), arg[i..].trim()),
+            None => (arg.to_owned(), ""),
+        }
+    };
+    if name.is_empty() {
+        return Err("expected a request name".into());
+    }
+    let args = match rest {
+        "" => None,
+        j => Some(serde_json::from_str::<Value>(j).map_err(|e| format!("bad JSON: {e}"))?),
+    };
+    Ok((name, args))
+}
+
+/// The compact form of a stat for the `stats` summary: its last value, or the row count of an
+/// aggregated table.
+fn stat_line(s: &StatData) -> Option<String> {
+    if !s.children_string_values.is_empty() {
+        return Some(format!(
+            "{}: {} rows",
+            s.full_id,
+            s.children_string_values.len()
+        ));
+    }
+    let last = s.values.last()?;
+    Some(format!("{} = {}", s.full_id, last.to_js_string()))
 }
 
 impl Repl<'_> {
     fn say(&self, s: &str) {
         say(self.out, s);
+    }
+
+    /// The folder for captures: the argument (relative to the current folder), else
+    /// `<project>/.beacon/profiles`.
+    fn captures_dir(&self, arg: &str) -> PathBuf {
+        if arg.is_empty() {
+            profiler::default_captures_dir(&self.project)
+        } else {
+            normalize(&self.cwd.join(arg))
+        }
     }
 
     fn thread(&self) -> i64 {
@@ -551,19 +649,104 @@ impl Repl<'_> {
             }
             "reload" => s.run_command("reload")?,
             "request" => {
-                let (name, json) = arg.split_once(' ').unwrap_or((arg, ""));
-                if name.is_empty() {
-                    return Err("expected a request name".into());
-                }
-                let args = match json.trim() {
-                    "" => None,
-                    j => Some(
-                        serde_json::from_str::<Value>(j).map_err(|e| format!("bad JSON: {e}"))?,
-                    ),
-                };
-                let r = s.debugger_request(name, args)?;
+                let (name, args) = split_request(arg)?;
+                let r = s.debugger_request(&name, args)?;
                 self.say(&r.to_string());
             }
+            "profile" => {
+                let (sub, dir) = arg.split_once(' ').unwrap_or((arg, ""));
+                if !s.capabilities().supports_profiler {
+                    return Err(format!(
+                        "the game's protocol version {} has no profiler (needs {})",
+                        s.version(),
+                        protocol::V_PROFILER
+                    ));
+                }
+                match sub {
+                    "start" => {
+                        s.start_profiler()?;
+                        self.say("profiler started; `profile stop` saves the capture");
+                    }
+                    "stop" => {
+                        let dir = self.captures_dir(dir.trim());
+                        let dir = profiler::prepare_captures_dir(&dir)
+                            .map_err(|e| format!("cannot use {}: {e}", dir.display()))?;
+                        let (before, errors) = {
+                            let mut g = st(self.shared);
+                            g.capturing = true;
+                            (g.captures, g.capture_errors)
+                        };
+                        let sent = s.stop_profiler(&dir.to_string_lossy());
+                        let got = sent.is_ok()
+                            && wait_until(self.shared, Some(CAPTURE_WAIT), |g| {
+                                g.captures > before || g.capture_errors > errors || g.terminated
+                            });
+                        let saved = {
+                            let mut g = st(self.shared);
+                            g.capturing = false;
+                            g.captures > before
+                        };
+                        sent?;
+                        if !saved {
+                            return Err(if got {
+                                "the capture was not saved".into()
+                            } else {
+                                format!("no capture arrived within {} s", CAPTURE_WAIT.as_secs())
+                            });
+                        }
+                    }
+                    _ => return Err("expected `profile start` or `profile stop [dir]`".into()),
+                }
+            }
+            "profiles" => {
+                let dir = self.captures_dir(arg);
+                let names = match profiler::list_captures(&dir) {
+                    Ok(n) => n,
+                    // the default folder only exists after the first capture
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
+                };
+                if names.is_empty() {
+                    self.say(&format!("no captures in {}", dir.display()));
+                }
+                for n in names {
+                    self.say(&n);
+                }
+            }
+            "stats" => match arg.split_once(' ').unwrap_or((arg, "")) {
+                (mode @ ("on" | "off"), names) => {
+                    let names: Vec<String> = names.split_whitespace().map(str::to_owned).collect();
+                    if names.is_empty() {
+                        return Err(format!("expected `stats {mode} <collector...>`"));
+                    }
+                    if s.version() < protocol::V_DIAGNOSTICS_SET_ACTIVE {
+                        return Err(format!(
+                            "the game's protocol version {} cannot activate collectors (needs {})",
+                            s.version(),
+                            protocol::V_DIAGNOSTICS_SET_ACTIVE
+                        ));
+                    }
+                    s.set_diagnostics_active(&names, mode == "on")?;
+                }
+                _ => {
+                    let filter = arg.to_lowercase();
+                    let lines: Vec<String> = self
+                        .store
+                        .snapshot()
+                        .iter()
+                        .filter(|d| d.full_id.to_lowercase().contains(&filter))
+                        .filter_map(stat_line)
+                        .collect();
+                    if lines.is_empty() && filter.is_empty() {
+                        self.say("no statistics yet (the game sends them once collectors are on)");
+                    } else if lines.is_empty() {
+                        self.say("no statistics match");
+                    }
+                    for l in lines {
+                        self.say(&l);
+                    }
+                }
+            },
             "exc" => match arg {
                 "on" => s.set_stop_on_exception(true)?,
                 "off" => s.set_stop_on_exception(false)?,
@@ -641,6 +824,45 @@ mod tests {
         say(&out, "name \u{1b}[2J");
         let text = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
         assert_eq!(text, "name \\x1b[2J\n");
+    }
+
+    #[test]
+    fn request_names_may_have_spaces() {
+        let ok = |a: &str| split_request(a).unwrap();
+        assert_eq!(ok("Ping"), ("Ping".into(), None));
+        assert_eq!(
+            ok("Start CPU Profiler"),
+            ("Start CPU Profiler".into(), None)
+        );
+        assert_eq!(
+            ok(r#"Filter By System Entity System Profiler {"target": "client", "systemIds": []}"#),
+            (
+                "Filter By System Entity System Profiler".into(),
+                Some(json!({"target": "client", "systemIds": []}))
+            )
+        );
+        assert_eq!(ok("X [1, 2]").1, Some(json!([1, 2])));
+        assert_eq!(
+            ok(r#""A [B]" {"a": 1}"#),
+            ("A [B]".into(), Some(json!({"a": 1})))
+        );
+        assert_eq!(ok(r#""A B""#).0, "A B");
+        assert!(split_request("").is_err());
+        assert!(split_request(r#"  {"a":1}"#).is_err());
+        assert!(split_request("X {nope").is_err());
+        assert!(split_request(r#""open"#).is_err());
+    }
+
+    #[test]
+    fn stat_lines_are_compact() {
+        use crate::stats::{StatMessage, flatten};
+        let m = StatMessage::from_value(&json!({"tick": 1, "stats": [
+            {"name": "a", "children": [{"name": "b", "values": [1, 2.5]}, {"name": "c"}]},
+            {"name": "t", "should_aggregate": true, "children": [{"name": "k", "values": ["v"]}]},
+        ]}))
+        .unwrap();
+        let lines: Vec<_> = flatten(&m).iter().filter_map(stat_line).collect();
+        assert_eq!(lines, ["a_b = 2.5", "t_consolidated_data: 1 rows"]);
     }
 
     #[test]

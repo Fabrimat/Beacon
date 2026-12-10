@@ -1,6 +1,7 @@
 //! Attach configuration: the upstream `minecraft-js` attach fields plus Beacon's own
 //! (`project`, `beaconTarget`, `beaconOutput`, `listenAddress`).
 
+use crate::reload::ReloadOptions;
 use beacon_engine::debug::{self, Mode};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -27,6 +28,8 @@ pub struct AttachConfig {
     pub passcode: Option<String>,
     /// Folder that mapped paths in game output are shown relative to (project root or cwd).
     pub working_dir: PathBuf,
+    /// Reload on source change (`reloadOnSourceChanges`); off by default.
+    pub reload: ReloadOptions,
 }
 
 impl AttachConfig {
@@ -43,6 +46,7 @@ impl AttachConfig {
             target_module_uuid: None,
             passcode: None,
             working_dir,
+            reload: ReloadOptions::default(),
         }
     }
 
@@ -138,6 +142,9 @@ impl AttachConfig {
         c.generated_source_root = s("generatedSourceRoot").map(|p| normalize(Path::new(p)));
         c.set_target(s("targetModuleUuid"));
         c.passcode = a.get("passcode").and_then(Value::as_str).map(str::to_owned);
+        if let Some(r) = a.get("reloadOnSourceChanges") {
+            c.reload = ReloadOptions::from_json(r);
+        }
         if let Some(m) = a.get("moduleMapping").and_then(Value::as_object) {
             c.module_mapping = m
                 .iter()
@@ -286,6 +293,22 @@ mod tests {
         assert_eq!(c.target_module_uuid, None);
         assert_eq!(c.mode, Mode::Connect);
         assert_eq!(c.working_dir, PathBuf::from("/w/p"));
+    }
+
+    #[test]
+    fn reload_on_source_changes_option() {
+        let c = cfg(json!({"port": 1})).unwrap();
+        assert_eq!(c.reload, ReloadOptions::default());
+        assert!(!c.reload.enabled && c.reload.delay_ms == 100 && c.reload.glob.is_none());
+        let c = cfg(json!({"port": 1, "reloadOnSourceChanges": {"enabled": true, "delay": 7, "globPattern": "a/**"}})).unwrap();
+        assert_eq!(
+            c.reload,
+            ReloadOptions {
+                enabled: true,
+                delay_ms: 7,
+                glob: Some("a/**".into())
+            }
+        );
     }
 
     #[test]

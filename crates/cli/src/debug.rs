@@ -4,11 +4,15 @@
 
 use super::{Opts, print_diags};
 use beacon_debugger::config::{AttachConfig, Explicit, normalize};
+use beacon_debugger::replay::{self, MAX_HZ, MIN_HZ, ReplayStatsProvider};
+use beacon_debugger::stats::{StatData, StatsListener, StatsProvider};
 use beacon_debugger::{dap, repl};
 use beacon_engine::debug::{self, Mode};
 use beacon_engine::diag::{Diagnostic, exit};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(clap::Args)]
 pub struct DebugArgs {
@@ -60,6 +64,18 @@ pub enum DebugCmd {
     Dap(DapArgs),
     /// Attach to the game and debug from the terminal (commands on stdin; `help` lists them).
     Attach(Box<AttachArgs>),
+    /// Play a recorded `.mcstats` statistics file and print the stat updates (`--json`: one
+    /// JSON object per line). Exit 1 when the file cannot be read or decoded.
+    Replay(ReplayArgs),
+}
+
+#[derive(clap::Args)]
+pub struct ReplayArgs {
+    /// The `.mcstats` file.
+    file: PathBuf,
+    /// Ticks per second, 5 to 160 (default 20); `0` plays as fast as possible.
+    #[arg(long, value_name = "hz", default_value_t = 20.0)]
+    speed: f64,
 }
 
 #[derive(clap::Args)]
@@ -107,6 +123,16 @@ pub struct AttachArgs {
     /// Folder with the generated scripts, if not the source map folder.
     #[arg(long, value_name = "dir")]
     generated_source_root: Option<PathBuf>,
+    /// Run `say` and `reload` in the game when a source file changes (protocol 4+).
+    #[arg(long)]
+    reload_on_change: bool,
+    /// Milliseconds to wait after the last change before reloading (default 100).
+    #[arg(long, value_name = "ms", requires = "reload_on_change")]
+    reload_delay: Option<u64>,
+    /// Watch files matching this glob (relative to the project) instead of the source maps or
+    /// the local root.
+    #[arg(long, value_name = "glob", requires = "reload_on_change")]
+    reload_glob: Option<String>,
 }
 
 pub fn debug(o: &Opts, cmd: &DebugCmd) -> i32 {
@@ -142,6 +168,7 @@ pub fn debug(o: &Opts, cmd: &DebugCmd) -> i32 {
             }
         },
         DebugCmd::Attach(a) => attach(a, project, &cwd),
+        DebugCmd::Replay(a) => replay_cmd(o, a, &cwd),
     }
 }
 
@@ -168,6 +195,11 @@ fn attach(a: &AttachArgs, project: PathBuf, cwd: &Path) -> i32 {
         }
         c.set_target(Some(u));
     }
+    c.reload.enabled = a.reload_on_change;
+    if let Some(d) = a.reload_delay {
+        c.reload.delay_ms = d;
+    }
+    c.reload.glob = a.reload_glob.clone();
     c.local_root = a.local_root.as_ref().map(abs).unwrap_or_default();
     c.source_map_root = a.source_map_root.as_ref().map(abs);
     c.generated_source_root = a.generated_source_root.as_ref().map(abs);
@@ -203,4 +235,118 @@ fn attach(a: &AttachArgs, project: PathBuf, cwd: &Path) -> i32 {
         Err(_) => {}
     }
     repl::run_stdio(c, cwd)
+}
+
+/// Prints stat updates as the replay plays them.
+struct Printer {
+    json: bool,
+    failed: AtomicBool,
+}
+
+impl Printer {
+    fn emit(&self, line: &str) {
+        // a closed pipe (`| head -1`) ends the replay quietly, like any filter's reader going away
+        if writeln!(std::io::stdout().lock(), "{line}").is_err() {
+            std::process::exit(exit::OK);
+        }
+    }
+}
+
+/// One stat as a JSON line: DEL and C1 controls (which serde_json leaves raw) become `\u00XX`
+/// so the file's text cannot drive a terminal; the line stays valid JSON.
+fn json_line(s: &StatData) -> String {
+    let raw = serde_json::to_string(s).expect("json");
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        if c == '\u{7f}' || ('\u{80}'..='\u{9f}').contains(&c) {
+            out.push_str(&format!("\\u{:04x}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+impl StatsListener for Printer {
+    fn on_stat_updated(&self, s: &StatData) {
+        let line = if self.json {
+            // already valid JSON (serde_json escapes C0): DEL and C1 are escaped as JSON too
+            return self.emit(&json_line(s));
+        } else if !s.children_string_values.is_empty() {
+            format!(
+                "tick {} {}: {} rows",
+                s.tick,
+                s.full_id,
+                s.children_string_values.len()
+            )
+        } else if let Some(v) = s.values.last() {
+            format!("tick {} {} = {}", s.tick, s.full_id, v.to_js_string())
+        } else {
+            return;
+        };
+        // stat ids and values come from the file: never let them drive the terminal
+        self.emit(&beacon_debugger::repl::escape_controls(&line));
+    }
+
+    fn on_notification(&self, message: &str) {
+        eprintln!("error: {message}");
+        self.failed.store(true, Ordering::SeqCst);
+    }
+}
+
+fn replay_cmd(o: &Opts, a: &ReplayArgs, cwd: &Path) -> i32 {
+    if !a.speed.is_finite() || a.speed < 0.0 {
+        eprintln!("error: --speed must be 0 or a number of ticks per second");
+        return exit::USAGE;
+    }
+    let file = cwd.join(&a.file);
+    let printer = Arc::new(Printer {
+        json: o.json,
+        failed: AtomicBool::new(false),
+    });
+    let results = if a.speed == 0.0 {
+        let p = StatsProvider::new("replay", file.to_string_lossy());
+        p.add_listener(printer.clone());
+        replay::play_unpaced(&file, &p)
+    } else {
+        if !(MIN_HZ..=MAX_HZ).contains(&a.speed) {
+            eprintln!(
+                "note: --speed {} is outside {MIN_HZ} to {MAX_HZ} ticks per second and was clamped",
+                a.speed
+            );
+        }
+        let r = ReplayStatsProvider::new(&file);
+        r.provider().add_listener(printer.clone());
+        r.start_at(Some(a.speed));
+        r.wait()
+    };
+    eprintln!(
+        "replayed {} of {} records",
+        results.stat_events_sent, results.stat_lines_read
+    );
+    if printer.failed.load(Ordering::SeqCst) {
+        exit::DIAGNOSTICS
+    } else {
+        exit::OK
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use beacon_debugger::stats::{StatMessage, flatten};
+
+    #[test]
+    fn json_lines_escape_del_and_c1_and_stay_valid() {
+        let m = StatMessage::from_value(&serde_json::json!({"tick": 1, "stats": [
+            {"name": "a\u{7f}b\u{85}c\u{1b}d", "values": ["\u{9f}x"]}
+        ]}))
+        .unwrap();
+        let line = json_line(&flatten(&m)[0]);
+        assert!(!line.chars().any(|c| c.is_control()), "{line:?}");
+        assert!(line.contains("\\u007f") && line.contains("\\u0085") && line.contains("\\u009f"));
+        let back: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(back["name"], "a\u{7f}b\u{85}c\u{1b}d");
+        assert_eq!(back["values"][0], "\u{9f}x");
+    }
 }

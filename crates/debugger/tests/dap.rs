@@ -205,7 +205,7 @@ fn dap_session_without_source_lookups() {
     assert_eq!(c.req("reload", json!({}))["success"], true);
     assert_eq!(c.req("startProfiler", json!({}))["success"], true);
     assert_eq!(
-        c.req("stopProfiler", json!({"capturesPath": "/tmp/c"}))["success"],
+        c.req("stopProfiler", json!({"capturesPath": "caps"}))["success"],
         true
     );
     assert_eq!(c.req("stopProfiler", json!({}))["success"], false);
@@ -228,7 +228,7 @@ fn dap_session_without_source_lookups() {
     assert_eq!(types[..3], ["protocol", "stopOnException", "resume"]);
     assert!(got.contains(&json!({"type": "minecraftCommand", "command": {"command": "say hi", "dimension_type": "overworld"}})));
     assert!(got.contains(&json!({"type": "minecraftCommand", "command": {"command": "reload", "dimension_type": "overworld"}})));
-    assert!(got.contains(&json!({"type": "stopProfiler", "profiler": {"captures_path": "/tmp/c", "target_module_uuid": "11111111-2222-3333-4444-555555555555"}})));
+    assert!(got.contains(&json!({"type": "stopProfiler", "profiler": {"captures_path": dunce::canonicalize(d.path()).unwrap().join("caps").to_str().unwrap(), "target_module_uuid": "11111111-2222-3333-4444-555555555555"}})));
     c.finish();
 }
 
@@ -648,6 +648,62 @@ fn dap_attach_again() {
     c.event("initialized");
     assert!(g2.wait_closed(T));
     g3.close();
+    c.event("terminated");
+    c.finish();
+}
+
+#[test]
+fn dap_profiler_capture_event_and_reload_option() {
+    use beacon_debugger::mock::MockCapture;
+    let d = tempfile::tempdir().unwrap();
+    let scripts = d.path().join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(scripts.join("main.js"), "0").unwrap();
+    let data = json!({"nodes": [], "$vscode": {"locations": []}});
+    let game = MockGame::listen(
+        MockConfig {
+            version: 8,
+            capture: Some(MockCapture {
+                data: beacon_debugger::replay::base64_encode(data.to_string().as_bytes()),
+                // the game claims a folder the user never asked for
+                base_path: Some(d.path().join("elsewhere").to_string_lossy().into_owned()),
+            }),
+            ..MockConfig::default()
+        },
+        "127.0.0.1:0",
+    )
+    .unwrap();
+    let mut c = Client::start(d.path());
+    let extra = json!({
+        "localRoot": scripts,
+        "reloadOnSourceChanges": {"enabled": true, "delay": 50},
+    });
+    assert_eq!(attach(&mut c, &game, extra)["success"], true);
+    c.event("initialized");
+    // a capture folder that cannot be made fails the request
+    std::fs::write(d.path().join("file"), "x").unwrap();
+    let bad = c.req("stopProfiler", json!({"capturesPath": "file/sub"}));
+    assert_eq!(bad["success"], false);
+    assert_eq!(c.req("startProfiler", json!({}))["success"], true);
+    assert_eq!(
+        c.req("stopProfiler", json!({"capturesPath": "caps"}))["success"],
+        true
+    );
+    let ev = c.event("profilerCapture");
+    let js = ev["body"]["jsPath"].as_str().unwrap();
+    assert!(
+        js.contains("caps") && js.ends_with("_JS.cpuprofile"),
+        "{js}"
+    );
+    assert!(ev["body"].get("tsPath").is_none(), "{ev}");
+    assert!(std::path::Path::new(js).is_file());
+    assert!(!d.path().join("elsewhere").exists());
+    // the reload option is wired: a changed script runs `say` and `reload`
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(scripts.join("main.js"), "1").unwrap();
+    let seen = game.wait_for(T, |m| m["command"] == "reload");
+    assert!(seen.is_some(), "no reload after a source change");
+    assert_eq!(c.req("disconnect", json!({}))["success"], true);
     c.event("terminated");
     c.finish();
 }
