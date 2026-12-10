@@ -10,6 +10,8 @@ publish.workspace = true
 beacon-engine = { path = "../engine" }
 beacon-bundler = { path = "../bundler" }
 beacon-fetch = { path = "../fetch" }
+# the desktop app's Debug screen (app/debugger.rs): sessions and replays exist only on use
+beacon-debugger = { path = "../debugger" }
 # Sync LSP plumbing (rust-analyzer's): no async runtime, matches the std-thread daemon.
 lsp-server = "0.10"
 lsp-types = "0.97"
@@ -23,7 +25,10 @@ getrandom = "0.4.3"
 notify = "8"
 
 [dev-dependencies]
+dunce = "1"
 tempfile = "3"
+# scriptable game for tests/app_debugger.rs
+beacon-debugger = { path = "../debugger", features = ["mock"] }
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61.2", features = [

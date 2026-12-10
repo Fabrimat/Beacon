@@ -241,11 +241,13 @@ name = "beacon-serve"
 version = "0.0.0"
 dependencies = [
  "beacon-bundler",
+ "beacon-debugger",
  "beacon-engine",
  "beacon-fetch",
  "blake3",
  "crossbeam-channel",
  "dirs",
+ "dunce",
  "getrandom 0.4.3",
  "libc",
  "lsp-server",
