@@ -86,10 +86,17 @@ by the one user-research respondent (ARCHITECTURE.md 2.3).
 
 ## B6. Native script-debug bridge
 
-`beacon serve` speaks the minecraft-debugger wire protocol: standalone DAP adapter for any DAP
-client, MCP `debug.*` tools for agents, stats/profiler panels in the app, conformance tests
-against BDS. Protocol is undocumented and versioned by the game; gate on `ProtocolVersion`.
-Fork policy from ARCHITECTURE.md 6.5 applies.
+**Status: in progress, see ARCHITECTURE 14.8 and [debugger-parity.md](debugger-parity.md).**
+UI decision (2026-12-09): maintainer decision to put the debugger UI (home panel features, live
+diagnostics, `.mcstats` replay, profiler) in a Debugger screen of the desktop app, linking
+`beacon-debugger` directly; no VS Code needed.
+
+New crate `beacon-debugger` speaks the minecraft-debugger wire protocol (verified against upstream
+in [debugger-parity.md](debugger-parity.md), gated on `ProtocolVersion`): `beacon debug dap`
+(standalone DAP adapter for any DAP client), `beacon debug attach` (REPL), `beacon debug replay`
+(headless `.mcstats` playback), stats/profiler/replay in the app's Debugger screen, tests against
+a mock game and BDS. Design in ARCHITECTURE.md 6.6. Not part of this effort, a later idea: MCP
+`debug.*` tools for MCP clients. Fork policy from ARCHITECTURE.md 6.6 applies.
 
 ## B7. Evals
 

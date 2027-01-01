@@ -10,6 +10,7 @@ packs.
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Backlog](docs/BACKLOG.md)
+- [Debugger parity matrix and design](docs/debugger-parity.md)
 
 ## Install (alpha, Windows)
 
