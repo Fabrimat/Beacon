@@ -18,7 +18,7 @@ installs; (2) a non-coder completes it unaided.
 Binding decisions for this phase: release artifacts are **unsigned** and **nothing is
 published** (no GitHub release, no store, no live update feed); signing is a hook that is off.
 The BDS EULA is accepted (download pinned, acceptance logged, never redistributed). Education
-is verified only on The-Great-Adventure.
+is verified on one project only.
 
 **Desktop app (6.1, 11.2).**
 
@@ -399,7 +399,7 @@ against a versioned single-writer model)
   the offline installer variant is later.
 - **Minecraft not installed** on the test machine is not something Beacon can install; the
   wizard reports it (`BCN0200`).
-- **Education** stays verified only on The-Great-Adventure (5.9 risk unchanged).
+- **Education** stays verified on one project only (5.9 risk unchanged).
 - **BDS EULA in CI** stays as phase 2 records it (acceptance logged per run).
 - Open: keep the app shell outside the root workspace for good, or join it once Tauri's
   dependency tree is acceptable for the main CI?

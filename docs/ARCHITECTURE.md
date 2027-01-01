@@ -85,7 +85,7 @@ migration path from those tools.
 Conclusion: routing can be convention + declarations, with code only for one-to-many
 generation. Most conflict policies disappear if registries are **derived** (5.3).
 
-Measured on Dimension-Clash (259 ModularMC `_map.ts`, 2026-10-15):
+Measured on a real ModularMC project (259 ModularMC `_map.ts`, 2026-10-15):
 
 - **0** external imports in map modules (no `npm:`, bare, `jsr:`, `https:`, `node:*`); one
   type-only `@minecraft/server` import. 47 relative imports, 8 of them to gitignored
@@ -570,7 +570,7 @@ identifiers, MCP queries.
     `lock_template_options`) configurable per target.
   - `level.dat`: little-endian NBT with an 8-byte header; edited by validated round trip.
   - `.mcstructure` passthrough.
-- **Edition transforms** (from The-Great-Adventure, which ships both editions from one
+- **Edition transforms** (from a real project that ships both editions from one
   Education-first source; differences are small):
   - `level.dat`, Bedrock target: `educationFeaturesEnabled=0`, `eduOffer=0`,
     `experiments.cameras=0`, `experiments.experiments_ever_used=0`,
@@ -1154,8 +1154,8 @@ phase-3 row:
   BP/RP are extracted from archives by manifest module type). Ignored: identity fields of
   manifests (`header`/`modules` uuid and version, sibling uuid), source maps, files at the
   oracle root, `data/**`; bundles compare module order through the `// path` headers.
-- **Real-run results (exit check).** Dimension-Clash (ModularMC, Bedrock): 3134 files, 0 diffs.
-  The-Great-Adventure (system_template, `packaging` = Education and `bedrock_packaging` =
+- **Real-run results (exit check).** The ModularMC project (Bedrock): 3134 files, 0 diffs.
+  The system_template project (`packaging` = Education and `bedrock_packaging` =
   Bedrock): 2942 files, 1 diff each, the bundle's module-path comments (the legacy
   `text_replacer` rewrote npm package paths inside the bundle; package code holds no runtime
   strings it touches). Both after one `npm install` in the migrated project.
@@ -1180,7 +1180,7 @@ phase-3 row:
 - **Perf**: `Index::read` caches file contents (1 MiB per file, 32 MiB total, valid while the
   indexed hash matches; one-shot builds start with a fresh index) and watch no longer waits on
   in-place edits; macOS watch-JSON p95 had crossed its 100 ms budget.
-- **Open**: The-Great-Adventure Education is the only Education project verified (5.9 risk
+- **Open**: the system_template project's Education build is the only Education project verified (5.9 risk
   stands); a legacy project with no BP/RP dependency gets Beacon's default BP->RP one.
 
 ### 14.4 Phase 4 as built (2026-10-19)
@@ -1305,9 +1305,9 @@ shim, LSP, MCP tool table), `crates/api/` (API index builder), diagnostic codes
      via `--status` + shim, after an MCP `check` on the large corpus; 27 MB measured against
      100 MB).
 - **Production gate**: with the 1.26.50 index installed, `beacon check` on the migrated
-  Dimension-Clash and The-Great-Adventure (both editions) runs the API checks with no
+  ModularMC and system_template (both editions) projects runs the API checks with no
   BCN0151-0155 findings; it reports three genuine BCN0140 dangling `function` calls in
-  The-Great-Adventure.
+  the system_template one.
 - **Watch latency**: route memo keyed on config + paths + `module.json` hashes, `children`
   rebuilt only on key-set changes, merge by sorted runs, ledger written without read-back,
   symbols memo; local JSON p95 60.6 -> 36 ms (macOS CI had reached 95.5 ms of 100).
@@ -1327,7 +1327,7 @@ is also still open.
 Binding decisions for this phase: release artifacts are **unsigned** and **nothing is
 published** (no GitHub release, no store, no live update feed); signing is a hook that is off.
 The BDS EULA is accepted (download pinned, acceptance logged, never redistributed). Education
-is verified only on The-Great-Adventure.
+is verified on one project only.
 
 **Desktop app (6.1, 11.2).**
 
@@ -1550,16 +1550,16 @@ Text generation for `.mcfunction` ([BACKLOG B10](BACKLOG.md)), built-in and data
   rescans the templates of its module. Functions emitted by generators as text now define
   symbols too.
 - **Migrate**: translate-or-freeze, gated by the oracle (14.3). On the local production copies:
-  Dimension-Clash 0 diffs (`init.mcfunction` kept as a source); The-Great-Adventure 11 sources
+  ModularMC 0 diffs (`init.mcfunction` kept as a source); system_template 11 sources
   translated (the two big story templates, 403 and 396 files, among them) and 12 frozen (scopes
   computed in `_map.py`), still 1 cosmetic diff per edition.
 - **Slice 2** added `.lang` templates (expander and migrate), `if`, comparisons and
   `in/and/or/not`, the method allowlist (`startswith`, `endswith`, `capitalize`, `upper`,
   `lower`) and f-strings. **Still not**: `foreach` over a dict (frozen with a reason; no key
   order guarantee), scopes computed in `_map.py`, `functiontree` / `UNPACK:HERE`, `assert`, `>`.
-  Measured on the local production copies after slice 2 (same results: Dimension-Clash 0
-  diffs, The-Great-Adventure 1 cosmetic diff per edition, `check` ~0.9 s and `build` ~1.0 s warm
-  on 2942 files): **none of the 14 `.lang` templates of The-Great-Adventure translate**, because
+  Measured on the local production copies after slice 2 (same results: ModularMC 0
+  diffs, system_template 1 cosmetic diff per edition, `check` ~0.9 s and `build` ~1.0 s warm
+  on 2942 files): **none of the 14 `.lang` templates of the system_template project translate**, because
   each one feeds a merged `RP/texts/<lang>.lang` (35 sources for en_US) and migrate cannot tell
   one source's expansion from the others, so they stay frozen. Translating them needs per-source
   attribution inside a merged lang output (open, BACKLOG B10).
@@ -1620,8 +1620,8 @@ the installer, no PATH change, updater policy only, `module.json`-only forms) ar
   untranslated parts emitted as generator skeletons with diagnostics, never silently dropped.
 - **Format churn**: schemas and the API index must be updated every game release; automate
   diffing.
-- **Education Edition specifics**: transforms in 5.9 come from one project
-  (The-Great-Adventure); verify the Education-target direction (flags set to 1, experiments)
+- **Education Edition specifics**: transforms in 5.9 come from one
+  project; verify the Education-target direction (flags set to 1, experiments)
   on a second Education project before phase 2.
 - **bedrock-samples license**: if a derived API index cannot ship, every user downloads the
   metadata on first `check`; acceptable, but it must be fast and cached per tag.
