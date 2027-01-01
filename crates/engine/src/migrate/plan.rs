@@ -1262,7 +1262,7 @@ fn is_unpacked(out: &str, source: &RelPath) -> bool {
 }
 
 /// `text_replacer` on a script source. The legacy filter ran on the finished bundle, where
-/// imports are already resolved; here module specifiers must survive (`@shapescape/x` is a
+/// imports are already resolved; here module specifiers must survive (`@scope/x` is a
 /// package name), so `import` / `export ... from` lines are left alone.
 /// ponytail: line-based; a specifier on a line of its own inside a multi-line import is
 /// covered by the `from` check, a dynamic `import("...")` is not.

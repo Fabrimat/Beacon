@@ -370,7 +370,7 @@ pub fn detect(root: &Path) -> Result<LegacyProject, Vec<Diagnostic>> {
         )));
     }
     // Both defined: a definition no profile runs is a leftover, not part of the project
-    // (Blue Planet keeps `system_template` defined with its data folder emptied out).
+    // (a project can keep `system_template` defined with its data folder emptied out).
     let kinds = if kinds.len() > 1 {
         let run = |k: &LegacyKind| {
             config.regolith.profiles.values().any(|p| {

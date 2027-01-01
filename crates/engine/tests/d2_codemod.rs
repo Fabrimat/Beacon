@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 fn scope(_p: &str, v: &str) -> Option<String> {
     Some(
         match v {
-            "underscore_namespace" => "dc_",
-            "colon_namespace" => "dc:",
+            "underscore_namespace" => "ex_",
+            "colon_namespace" => "ex:",
             "subfunction_path_namespace" => "sub/",
-            "path_namespace" => "dc/",
+            "path_namespace" => "ex/",
             _ => return None,
         }
         .into(),
@@ -27,21 +27,21 @@ fn run(path: &str, text: &str, b: &[Batch]) -> Option<String> {
 
 #[test]
 fn text_replacer_batches_are_ordered_and_one_pass() {
-    // the real project's shape: batch 1 = shapescape_ -> ns, batch 2 fixes up the result
+    // the real project's shape: batch 1 = studio_ -> ns, batch 2 fixes up the result
     let s = json!({"batches": [
         {"rules": [
-            {"source": "shapescape_", "target": sv("underscore_namespace")},
-            {"source": "shapescape:", "target": sv("colon_namespace")},
-            {"source": "shapescape/", "target": "sub/"},
+            {"source": "studio_", "target": sv("underscore_namespace")},
+            {"source": "studio:", "target": sv("colon_namespace")},
+            {"source": "studio/", "target": "sub/"},
         ]},
         {"rules": [{"source": sv("subfunction_path_namespace"), "target": sv("path_namespace")}]},
     ]});
     let b = text_replacer_batches(&s, &scope).unwrap();
     assert_eq!(b.len(), 2);
-    // rule 2 fixup after rule 1: shapescape/ -> sub/ -> dc/
+    // rule 2 fixup after rule 1: studio/ -> sub/ -> ex/
     assert_eq!(
-        run("BP/x.json", "shapescape/a shapescape:b shapescape_c", &b).unwrap(),
-        "dc/a dc:b dc_c"
+        run("BP/x.json", "studio/a studio:b studio_c", &b).unwrap(),
+        "ex/a ex:b ex_c"
     );
     // within one batch replaced text is not rescanned
     let one = text_replacer_batches(
@@ -87,8 +87,8 @@ fn entity(id: &str) -> Vec<u8> {
 }
 
 #[test]
-fn entity_patch_matches_shapescape_default_and_is_idempotent() {
-    let (out, _) = entity_patch("BP/entities/a/b.json", &entity("dc:golem")).unwrap();
+fn entity_patch_adds_families_and_despawn_and_is_idempotent() {
+    let (out, _) = entity_patch("BP/entities/a/b.json", &entity("ex:golem")).unwrap();
     let v: Value = serde_json::from_slice(&out).unwrap();
     let e = &v["minecraft:entity"];
     assert_eq!(
@@ -118,13 +118,13 @@ fn entity_patch_matches_shapescape_default_and_is_idempotent() {
     );
     // vanilla, non-entity paths and non-entities are skipped
     assert!(entity_patch("BP/entities/z.json", &entity("minecraft:zombie")).is_none());
-    assert!(entity_patch("BP/items/z.json", &entity("dc:golem")).is_none());
+    assert!(entity_patch("BP/items/z.json", &entity("ex:golem")).is_none());
     assert!(entity_patch("BP/entities/z.json", b"{\"minecraft:item\":{}}").is_none());
 }
 
 #[test]
 fn converted_from_is_stripped_from_blocks_only() {
-    let b = br#"{"minecraft:block": {"description": {"identifier": "dc:b", "converted_from": ["minecraft:stone"]}}}"#;
+    let b = br#"{"minecraft:block": {"description": {"identifier": "ex:b", "converted_from": ["minecraft:stone"]}}}"#;
     let (out, _) = strip_converted_from("BP/blocks/b.json", b).unwrap();
     let s = String::from_utf8(out).unwrap();
     assert!(!s.contains("converted_from") && s.contains("\n\t\t"), "{s}");
@@ -148,7 +148,7 @@ fn lang_dedupe_keeps_last_value() {
 #[test]
 fn auto_names_follow_name_ninja() {
     assert_eq!(
-        auto_name_value("dc:iron_golem_2x").unwrap(),
+        auto_name_value("ex:iron_golem_2x").unwrap(),
         "Iron Golem 2X"
     );
     let o = AutoNameOpts {
@@ -158,38 +158,38 @@ fn auto_names_follow_name_ninja() {
         spawn_eggs: Some(("\u{a7}fSpawn \u{a7}f".into(), "!".into())),
         ..Default::default()
     };
-    let ent = json!({"minecraft:entity": {"description": {"identifier": "dc:ruby_golem"}}});
+    let ent = json!({"minecraft:entity": {"description": {"identifier": "ex:ruby_golem"}}});
     assert_eq!(
         auto_name_keys(&ent, &o),
         [
             (
-                "item.spawn_egg.entity.dc:ruby_golem.name".into(),
+                "item.spawn_egg.entity.ex:ruby_golem.name".into(),
                 "\u{a7}fSpawn \u{a7}fRuby Golem!".into()
             ),
             (
-                "entity.dc:ruby_golem.name".to_string(),
+                "entity.ex:ruby_golem.name".to_string(),
                 "Ruby Golem".to_string()
             ),
         ]
     );
-    let item = json!({"format_version": "1.20.0", "minecraft:item": {"description": {"identifier": "dc:gem"}}});
-    assert_eq!(auto_name_keys(&item, &o)[0].0, "item.dc:gem");
-    let old = json!({"format_version": "1.10.0", "minecraft:item": {"description": {"identifier": "dc:gem"}}});
-    assert_eq!(auto_name_keys(&old, &o)[0].0, "item.dc:gem.name");
-    let block = json!({"minecraft:block": {"description": {"identifier": "dc:ore"}}});
-    assert_eq!(auto_name_keys(&block, &o)[0].0, "tile.dc:ore.name");
+    let item = json!({"format_version": "1.20.0", "minecraft:item": {"description": {"identifier": "ex:gem"}}});
+    assert_eq!(auto_name_keys(&item, &o)[0].0, "item.ex:gem");
+    let old = json!({"format_version": "1.10.0", "minecraft:item": {"description": {"identifier": "ex:gem"}}});
+    assert_eq!(auto_name_keys(&old, &o)[0].0, "item.ex:gem.name");
+    let block = json!({"minecraft:block": {"description": {"identifier": "ex:ore"}}});
+    assert_eq!(auto_name_keys(&block, &o)[0].0, "tile.ex:ore.name");
     // vanilla namespace is skipped
     let van = json!({"minecraft:block": {"description": {"identifier": "minecraft:ore"}}});
     assert!(auto_name_keys(&van, &o).is_empty());
     let named =
-        json!({"minecraft:block": {"description": {"identifier": "dc:ore", "name": "Ore"}}});
+        json!({"minecraft:block": {"description": {"identifier": "ex:ore", "name": "Ore"}}});
     assert_eq!(auto_name_keys(&named, &o)[0].1, "Ore");
 
     let gen_: BTreeMap<String, String> = auto_name_keys(&block, &o).into_iter().collect();
-    let lang = "tile.dc:ore.name=Edited\ntile.dc:ore2.name=Ore2\n";
+    let lang = "tile.ex:ore.name=Edited\ntile.ex:ore2.name=Ore2\n";
     assert!(strip_auto_names("RP/texts/en_US.lang", lang.as_bytes(), &gen_).is_none());
-    let lang = "tile.dc:ore.name=Ore\t## x\nkeep=1\n";
-    let g2 = BTreeMap::from([("tile.dc:ore.name".to_string(), "Ore".to_string())]);
+    let lang = "tile.ex:ore.name=Ore\t## x\nkeep=1\n";
+    let g2 = BTreeMap::from([("tile.ex:ore.name".to_string(), "Ore".to_string())]);
     let (out, _) = strip_auto_names("RP/texts/en_US.lang", lang.as_bytes(), &g2).unwrap();
     assert_eq!(String::from_utf8(out).unwrap(), "keep=1\n");
 }
@@ -197,12 +197,12 @@ fn auto_names_follow_name_ninja() {
 #[test]
 fn explicit_names_are_emitted_even_when_auto_name_is_off() {
     let off = AutoNameOpts::default();
-    let ent = json!({"minecraft:entity": {"description": {"identifier": "dc:golem", "name": "Big Golem"}}});
+    let ent = json!({"minecraft:entity": {"description": {"identifier": "ex:golem", "name": "Big Golem"}}});
     let egg = (
-        "item.spawn_egg.entity.dc:golem.name".to_string(),
+        "item.spawn_egg.entity.ex:golem.name".to_string(),
         "Big Golem".to_string(),
     );
-    let name = ("entity.dc:golem.name".to_string(), "Big Golem".to_string());
+    let name = ("entity.ex:golem.name".to_string(), "Big Golem".to_string());
     // spawn egg first (name_ninja gathers spawn eggs before entities)
     assert_eq!(auto_name_keys(&ent, &off), [egg.clone(), name.clone()]);
     // the explicit name is used raw for the egg: no prefix/postfix
