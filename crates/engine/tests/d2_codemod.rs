@@ -27,20 +27,20 @@ fn run(path: &str, text: &str, b: &[Batch]) -> Option<String> {
 
 #[test]
 fn text_replacer_batches_are_ordered_and_one_pass() {
-    // the real project's shape: batch 1 = shapescape_ -> ns, batch 2 fixes up the result
+    // the real project's shape: batch 1 = studio_ -> ns, batch 2 fixes up the result
     let s = json!({"batches": [
         {"rules": [
-            {"source": "shapescape_", "target": sv("underscore_namespace")},
-            {"source": "shapescape:", "target": sv("colon_namespace")},
-            {"source": "shapescape/", "target": "sub/"},
+            {"source": "studio_", "target": sv("underscore_namespace")},
+            {"source": "studio:", "target": sv("colon_namespace")},
+            {"source": "studio/", "target": "sub/"},
         ]},
         {"rules": [{"source": sv("subfunction_path_namespace"), "target": sv("path_namespace")}]},
     ]});
     let b = text_replacer_batches(&s, &scope).unwrap();
     assert_eq!(b.len(), 2);
-    // rule 2 fixup after rule 1: shapescape/ -> sub/ -> dc/
+    // rule 2 fixup after rule 1: studio/ -> sub/ -> dc/
     assert_eq!(
-        run("BP/x.json", "shapescape/a shapescape:b shapescape_c", &b).unwrap(),
+        run("BP/x.json", "studio/a studio:b studio_c", &b).unwrap(),
         "dc/a dc:b dc_c"
     );
     // within one batch replaced text is not rescanned
@@ -87,7 +87,7 @@ fn entity(id: &str) -> Vec<u8> {
 }
 
 #[test]
-fn entity_patch_matches_shapescape_default_and_is_idempotent() {
+fn entity_patch_adds_families_and_despawn_and_is_idempotent() {
     let (out, _) = entity_patch("BP/entities/a/b.json", &entity("dc:golem")).unwrap();
     let v: Value = serde_json::from_slice(&out).unwrap();
     let e = &v["minecraft:entity"];

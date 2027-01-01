@@ -1,6 +1,6 @@
 //! Phase 3 B1: planner rules the fixtures do not reach, on a synthetic project with a
 //! hand-made `LegacyEval`: base-pack fragments and copies, a merge Beacon cannot reproduce,
-//! codemods in profile order (shapescape_default, text_replacer, name_ninja), the scripts
+//! codemods in profile order (entity defaults, text_replacer, name_ninja), the scripts
 //! entry from `esbuild.settings.outfile`, manifest extras, to-port detection.
 
 mod b1_common;
